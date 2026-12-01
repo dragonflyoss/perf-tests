@@ -1,0 +1,113 @@
+/*
+ *     Copyright 2026 The Dragonfly Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/contract"
+	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/dataset"
+	"github.com/sirupsen/logrus"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+)
+
+var fixedPoolCmd = &cobra.Command{
+	Use:           "fixed-pool",
+	Short:         "Benchmark a fixed, identifiable object pool",
+	Args:          fixedPoolNoArgs,
+	SilenceErrors: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return cmd.Help()
+	},
+}
+
+var fixedPoolDataCmd = &cobra.Command{
+	Use:           "data",
+	Short:         "Generate a deterministic dataset independently of load settings",
+	Args:          fixedPoolNoArgs,
+	SilenceErrors: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cleanup, err := newFixedPoolContext(cmd)
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		defer cleanup()
+		started := time.Now()
+		_, _ = fmt.Fprintln(os.Stdout, "Preparing a new fixed dataset.")
+		result, err := dataset.Prepare(ctx, cfg.FixedPool.Data)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		_, _ = fmt.Fprintf(os.Stdout,
+			"Data generated: B=%d N=%d manifest=%q sha256=%s elapsed_ms=%d\n",
+			cfg.FixedPool.Data.Size, cfg.FixedPool.Data.Count, result.ManifestPath, result.ManifestSHA256,
+			time.Since(started).Milliseconds(),
+		)
+		return nil
+	},
+}
+
+func fixedPoolNoArgs(cmd *cobra.Command, args []string) error {
+	return finishFixedPool(cmd, contract.Tag(contract.InputInvalid, cobra.NoArgs(cmd, args)))
+}
+
+func finishFixedPool(cmd *cobra.Command, err error) error {
+	if err != nil {
+		logrus.Errorf("%s: %s: %v", cmd.CommandPath(), contract.ErrorCode(err), err)
+	}
+	return err
+}
+
+func newFixedPoolContext(cmd *cobra.Command) (context.Context, context.CancelFunc, error) {
+	timeoutSet := cmd.Flags().Changed("timeout")
+	if timeoutSet && cfg.Timeout <= 0 {
+		return nil, nil, contract.Tag(contract.InputInvalid, fmt.Errorf("timeout must be positive"))
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	if !timeoutSet {
+		return ctx, stop, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	return ctx, func() {
+		cancel()
+		stop()
+	}, nil
+}
+
+func init() {
+	fixedPoolCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return finishFixedPool(cmd, contract.Tag(contract.InputInvalid, err))
+	})
+	flags := fixedPoolDataCmd.Flags()
+	flags.StringVar(&cfg.FixedPool.Data.Root, "root", cfg.FixedPool.Data.Root, "Required output directory")
+	flags.Uint64Var(&cfg.FixedPool.Data.Size, "size", cfg.FixedPool.Data.Size, "Required positive object size in bytes")
+	flags.Uint64Var(&cfg.FixedPool.Data.Count, "count", cfg.FixedPool.Data.Count, "Required positive object count")
+	flags.Uint64Var(&cfg.FixedPool.Data.GenerationWorkers, "generation-workers", cfg.FixedPool.Data.GenerationWorkers, "Positive generation concurrency")
+	if err := viper.BindPFlags(flags); err != nil {
+		panic(fmt.Errorf("bind fixed-pool data flags to viper: %w", err))
+	}
+	fixedPoolCmd.AddCommand(fixedPoolDataCmd)
+}

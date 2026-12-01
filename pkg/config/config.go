@@ -54,6 +54,30 @@ type Config struct {
 
 	// DfgetBench is the configuration for benchmarking concurrent dfget downloads on one peer.
 	DfgetBench DfgetBenchConfig `yaml:"dfget_bench,omitempty" mapstructure:"dfget_bench,omitempty"`
+
+	// FixedPool is the configuration for fixed-pool benchmarks.
+	FixedPool FixedPoolConfig `yaml:"fixed_pool,omitempty" mapstructure:"fixed_pool,omitempty"`
+}
+
+// FixedPoolConfig is the configuration for fixed-pool benchmarks.
+type FixedPoolConfig struct {
+	// Data is the configuration for dataset generation.
+	Data FixedPoolDataConfig `yaml:"data,omitempty" mapstructure:"data,omitempty"`
+}
+
+// FixedPoolDataConfig is the configuration for deterministic dataset generation.
+type FixedPoolDataConfig struct {
+	// Root is the output directory for the dataset.
+	Root string `yaml:"root,omitempty" mapstructure:"root,omitempty"`
+
+	// Size is the size of each object in bytes.
+	Size uint64 `yaml:"size,omitempty" mapstructure:"size,omitempty"`
+
+	// Count is the number of objects to generate.
+	Count uint64 `yaml:"count,omitempty" mapstructure:"count,omitempty"`
+
+	// GenerationWorkers is the maximum number of concurrent object generators.
+	GenerationWorkers uint64 `yaml:"generation_workers,omitempty" mapstructure:"generation_workers,omitempty"`
 }
 
 // DragonflyConfig is the configuration for benchmarking dragonfly.
@@ -250,6 +274,11 @@ func New() *Config {
 			File:          "1g",
 			OutputDir:     "/tmp",
 			MetricsPort:   4002,
+		},
+		FixedPool: FixedPoolConfig{
+			Data: FixedPoolDataConfig{
+				GenerationWorkers: 1,
+			},
 		},
 	}
 }
