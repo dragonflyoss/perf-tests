@@ -26,6 +26,7 @@ import (
 
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/contract"
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/dataset"
+	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/plan"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -64,6 +65,39 @@ var fixedPoolDataCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(os.Stdout,
 			"Data generated: B=%d N=%d manifest=%q sha256=%s elapsed_ms=%d\n",
 			cfg.FixedPool.Data.Size, cfg.FixedPool.Data.Count, result.ManifestPath, result.ManifestSHA256,
+			time.Since(started).Milliseconds(),
+		)
+		return nil
+	},
+}
+
+var fixedPoolPlanCmd = &cobra.Command{
+	Use:           "plan",
+	Short:         "Generate reusable access plans from a dataset manifest",
+	Args:          fixedPoolNoArgs,
+	SilenceErrors: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cleanup, err := newFixedPoolContext(cmd)
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		defer cleanup()
+		started := time.Now()
+		_, _ = fmt.Fprintln(os.Stdout, "Preparing access plan from the manifest only.")
+		result, err := plan.Prepare(ctx, cfg.FixedPool.Plan)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		_, _ = fmt.Fprintf(os.Stdout,
+			"Plan generated: MANIFEST=%q sha256=%s B=%d N=%d R=%d W=%d "+
+				"regions_per_object=%d regions=%d planned_bytes=%s excluded_tail_bytes=%s "+
+				"PLAN=%q sha256=%s elapsed_ms=%d\n",
+			cfg.FixedPool.Plan.ManifestPath, result.Plan.ManifestSHA256, result.ObjectSize, result.ObjectCount,
+			result.Plan.RangeBytes, result.Plan.WorkerCount, result.Plan.RegionsPerObject, result.Plan.RegionCount,
+			result.PlannedBytes, result.ExcludedTailBytes, result.Path, result.SHA256,
 			time.Since(started).Milliseconds(),
 		)
 		return nil
@@ -110,4 +144,14 @@ func init() {
 		panic(fmt.Errorf("bind fixed-pool data flags to viper: %w", err))
 	}
 	fixedPoolCmd.AddCommand(fixedPoolDataCmd)
+
+	flags = fixedPoolPlanCmd.Flags()
+	flags.StringVar(&cfg.FixedPool.Plan.ManifestPath, "manifest", cfg.FixedPool.Plan.ManifestPath, "Required dataset manifest path")
+	flags.StringVar(&cfg.FixedPool.Plan.Directory, "out", cfg.FixedPool.Plan.Directory, "Required plan output directory")
+	flags.Uint64Var(&cfg.FixedPool.Plan.RangeBytes, "range", cfg.FixedPool.Plan.RangeBytes, "Required positive request size in bytes")
+	flags.Uint64Var(&cfg.FixedPool.Plan.Workers, "workers", cfg.FixedPool.Plan.Workers, "Number of load-generator shards")
+	if err := viper.BindPFlags(flags); err != nil {
+		panic(fmt.Errorf("bind fixed-pool plan flags to viper: %w", err))
+	}
+	fixedPoolCmd.AddCommand(fixedPoolPlanCmd)
 }

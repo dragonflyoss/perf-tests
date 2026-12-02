@@ -63,6 +63,9 @@ type Config struct {
 type FixedPoolConfig struct {
 	// Data is the configuration for dataset generation.
 	Data FixedPoolDataConfig `yaml:"data,omitempty" mapstructure:"data,omitempty"`
+
+	// Plan is the configuration for access-plan generation.
+	Plan FixedPoolPlanConfig `yaml:"plan,omitempty" mapstructure:"plan,omitempty"`
 }
 
 // FixedPoolDataConfig is the configuration for deterministic dataset generation.
@@ -78,6 +81,21 @@ type FixedPoolDataConfig struct {
 
 	// GenerationWorkers is the maximum number of concurrent object generators.
 	GenerationWorkers uint64 `yaml:"generation_workers,omitempty" mapstructure:"generation_workers,omitempty"`
+}
+
+// FixedPoolPlanConfig is the configuration for reusable access-plan generation.
+type FixedPoolPlanConfig struct {
+	// ManifestPath is the path to the input dataset manifest.
+	ManifestPath string `yaml:"manifest_path,omitempty" mapstructure:"manifest_path,omitempty"`
+
+	// Directory is the plan output directory.
+	Directory string `yaml:"directory,omitempty" mapstructure:"directory,omitempty"`
+
+	// RangeBytes is the number of bytes in each request.
+	RangeBytes uint64 `yaml:"range_bytes,omitempty" mapstructure:"range_bytes,omitempty"`
+
+	// Workers is the number of load-generator shards.
+	Workers uint64 `yaml:"workers,omitempty" mapstructure:"workers,omitempty"`
 }
 
 // DragonflyConfig is the configuration for benchmarking dragonfly.
@@ -278,6 +296,9 @@ func New() *Config {
 		FixedPool: FixedPoolConfig{
 			Data: FixedPoolDataConfig{
 				GenerationWorkers: 1,
+			},
+			Plan: FixedPoolPlanConfig{
+				Workers: 1,
 			},
 		},
 	}

@@ -16,12 +16,17 @@
 
 package contract
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+)
 
 const (
-	InputInvalid    = "INPUT_INVALID"
-	DataConflict    = "DATA_CONFLICT"
-	ExecutionFailed = "EXECUTION_FAILED"
+	InputInvalid     = "INPUT_INVALID"
+	ContractMismatch = "CONTRACT_MISMATCH"
+	DataConflict     = "DATA_CONFLICT"
+	ExecutionFailed  = "EXECUTION_FAILED"
 )
 
 // failure preserves an error's category through wrapping.
@@ -44,4 +49,12 @@ func ErrorCode(err error) string {
 		return tagged.Code
 	}
 	return ExecutionFailed
+}
+
+// Input preserves error classification while identifying the consumed file.
+func Input(input, path string, err error) error {
+	if absolute, absErr := filepath.Abs(path); absErr == nil {
+		path = absolute
+	}
+	return fmt.Errorf("%s %q: %w", input, path, err)
 }
