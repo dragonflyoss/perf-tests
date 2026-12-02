@@ -27,6 +27,7 @@ import (
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/contract"
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/dataset"
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/plan"
+	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/target"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -104,6 +105,34 @@ var fixedPoolPlanCmd = &cobra.Command{
 	},
 }
 
+var fixedPoolSeedCacheCmd = &cobra.Command{
+	Use:           "seed-cache",
+	Short:         "Prepare manifest objects through a Dragonfly proxy using full GET requests",
+	Args:          fixedPoolNoArgs,
+	SilenceErrors: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cleanup, err := newFixedPoolContext(cmd)
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		defer cleanup()
+		started := time.Now()
+		result, err := target.Prepare(ctx, cfg.FixedPool.SeedCache)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		_, _ = fmt.Fprintf(os.Stdout,
+			"Seed prepared: MANIFEST=%q sha256=%s objects=%d source=%q target=%s elapsed_ms=%d\n",
+			cfg.FixedPool.SeedCache.Manifest, result.ManifestSHA256, result.ObjectCount, result.SourceBaseURL,
+			cfg.FixedPool.SeedCache.Proxy, time.Since(started).Milliseconds(),
+		)
+		return nil
+	},
+}
+
 func fixedPoolNoArgs(cmd *cobra.Command, args []string) error {
 	return finishFixedPool(cmd, contract.Tag(contract.InputInvalid, cobra.NoArgs(cmd, args)))
 }
@@ -154,4 +183,15 @@ func init() {
 		panic(fmt.Errorf("bind fixed-pool plan flags to viper: %w", err))
 	}
 	fixedPoolCmd.AddCommand(fixedPoolPlanCmd)
+
+	flags = fixedPoolSeedCacheCmd.Flags()
+	flags.StringVar(&cfg.FixedPool.SeedCache.Manifest, "manifest", cfg.FixedPool.SeedCache.Manifest, "Required dataset manifest path")
+	flags.StringVar(&cfg.FixedPool.SeedCache.SourceBaseURL, "source-base-url", cfg.FixedPool.SeedCache.SourceBaseURL, "Required HTTP source base URL")
+	flags.StringVar(&cfg.FixedPool.SeedCache.Proxy, "proxy", cfg.FixedPool.SeedCache.Proxy, "Required Dragonfly HTTP proxy origin")
+	flags.Uint64Var(&cfg.FixedPool.SeedCache.Concurrency, "concurrency", cfg.FixedPool.SeedCache.Concurrency, "Maximum concurrent object requests")
+	flags.Uint64Var(&cfg.FixedPool.SeedCache.RequestTimeoutMS, "request-timeout-ms", cfg.FixedPool.SeedCache.RequestTimeoutMS, "Full GET timeout in milliseconds")
+	if err := viper.BindPFlags(flags); err != nil {
+		panic(fmt.Errorf("bind fixed-pool seed-cache flags to viper: %w", err))
+	}
+	fixedPoolCmd.AddCommand(fixedPoolSeedCacheCmd)
 }

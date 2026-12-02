@@ -66,6 +66,9 @@ type FixedPoolConfig struct {
 
 	// Plan is the configuration for access-plan generation.
 	Plan FixedPoolPlanConfig `yaml:"plan,omitempty" mapstructure:"plan,omitempty"`
+
+	// SeedCache is the configuration for independent Seed cache preparation.
+	SeedCache FixedPoolSeedCacheConfig `yaml:"seed_cache,omitempty" mapstructure:"seed_cache,omitempty"`
 }
 
 // FixedPoolDataConfig is the configuration for deterministic dataset generation.
@@ -96,6 +99,24 @@ type FixedPoolPlanConfig struct {
 
 	// Workers is the number of load-generator shards.
 	Workers uint64 `yaml:"workers,omitempty" mapstructure:"workers,omitempty"`
+}
+
+// FixedPoolSeedCacheConfig is the configuration for preparing objects through a proxy.
+type FixedPoolSeedCacheConfig struct {
+	// Manifest is the path to the input dataset manifest.
+	Manifest string `yaml:"manifest,omitempty" mapstructure:"manifest,omitempty"`
+
+	// SourceBaseURL is the HTTP base URL serving the objects.
+	SourceBaseURL string `yaml:"source_base_url,omitempty" mapstructure:"source_base_url,omitempty"`
+
+	// Proxy is the Dragonfly HTTP proxy origin.
+	Proxy string `yaml:"proxy,omitempty" mapstructure:"proxy,omitempty"`
+
+	// Concurrency is the maximum number of concurrent object requests.
+	Concurrency uint64 `yaml:"concurrency,omitempty" mapstructure:"concurrency,omitempty"`
+
+	// RequestTimeoutMS is the full GET timeout in milliseconds.
+	RequestTimeoutMS uint64 `yaml:"request_timeout_ms,omitempty" mapstructure:"request_timeout_ms,omitempty"`
 }
 
 // DragonflyConfig is the configuration for benchmarking dragonfly.
@@ -299,6 +320,10 @@ func New() *Config {
 			},
 			Plan: FixedPoolPlanConfig{
 				Workers: 1,
+			},
+			SeedCache: FixedPoolSeedCacheConfig{
+				Concurrency:      1,
+				RequestTimeoutMS: 1800000,
 			},
 		},
 	}
