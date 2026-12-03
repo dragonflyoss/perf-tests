@@ -14,6 +14,8 @@ Each action can be called independently:
 - Plan generation and Seed preparation both consume the manifest and do not depend on each other.
 - Seed preparation is optional; the tester chooses and maintains the cache conditions.
 
+For Kubernetes deployment, see the [deployment guide](deploy/README.md).
+
 ## Run natively
 
 Run from the repository root with the Go version in `go.mod`. Workers also need k6 on `PATH`.

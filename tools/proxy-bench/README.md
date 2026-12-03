@@ -3,6 +3,10 @@
 Load-test the Dragonfly dfdaemon proxy with [k6](https://k6.io). Every request goes through the proxy, the
 response body is discarded as it arrives, and k6 prints latency, throughput and error rate at the end.
 
+[run-proxy-bench.sh](run-proxy-bench.sh) reads `MODE` to choose the workload. It invokes k6 or dfbench using
+the script paths bundled in the proxy-bench image. Outside that image layout, run the corresponding binary command
+directly or provide the expected script paths.
+
 ## Prerequisites
 
 - Dragonfly installed in the cluster, see the [root README](../../README.md).
