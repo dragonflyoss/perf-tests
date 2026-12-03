@@ -69,6 +69,9 @@ type FixedPoolConfig struct {
 
 	// SeedCache is the configuration for independent Seed cache preparation.
 	SeedCache FixedPoolSeedCacheConfig `yaml:"seed_cache,omitempty" mapstructure:"seed_cache,omitempty"`
+
+	// Worker is the environment configuration for a k6 worker.
+	Worker FixedPoolWorkerConfig `yaml:"worker,omitempty" mapstructure:"worker,omitempty"`
 }
 
 // FixedPoolDataConfig is the configuration for deterministic dataset generation.
@@ -117,6 +120,45 @@ type FixedPoolSeedCacheConfig struct {
 
 	// RequestTimeoutMS is the full GET timeout in milliseconds.
 	RequestTimeoutMS uint64 `yaml:"request_timeout_ms,omitempty" mapstructure:"request_timeout_ms,omitempty"`
+}
+
+// FixedPoolWorkerConfig is the input configuration for a fixed-pool worker.
+type FixedPoolWorkerConfig struct {
+	// Manifest is the path to the input dataset manifest.
+	Manifest string `yaml:"manifest,omitempty" mapstructure:"manifest,omitempty"`
+
+	// Plan is the path to the plan descriptor.
+	Plan string `yaml:"plan,omitempty" mapstructure:"plan,omitempty"`
+
+	// SourceBaseURL is the HTTP base URL serving the objects.
+	SourceBaseURL string `yaml:"source_base_url,omitempty" mapstructure:"source_base_url,omitempty"`
+
+	// Proxy is the Dragonfly HTTP proxy origin.
+	Proxy string `yaml:"http_proxy,omitempty" mapstructure:"http_proxy,omitempty"`
+
+	// RunID is an optional user-defined run label.
+	RunID string `yaml:"run_id,omitempty" mapstructure:"run_id,omitempty"`
+
+	// WorkerID is the local shard index.
+	WorkerID uint64 `yaml:"worker_id,omitempty" mapstructure:"worker_id,omitempty"`
+
+	// Rate is the total target request rate across all workers.
+	Rate uint64 `yaml:"rate,omitempty" mapstructure:"rate,omitempty"`
+
+	// PreAllocatedVUs is the initial number of k6 virtual users.
+	PreAllocatedVUs uint64 `yaml:"pre_allocated_vus,omitempty" mapstructure:"pre_allocated_vus,omitempty"`
+
+	// MaxVUs is the maximum number of k6 virtual users.
+	MaxVUs uint64 `yaml:"max_vus,omitempty" mapstructure:"max_vus,omitempty"`
+
+	// Duration is the planned load duration.
+	Duration time.Duration `yaml:"duration,omitempty" mapstructure:"duration,omitempty"`
+
+	// Timeout is the per-request timeout.
+	Timeout time.Duration `yaml:"timeout,omitempty" mapstructure:"timeout,omitempty"`
+
+	// GracefulStop is the finish allowance; omitted input derives from Timeout.
+	GracefulStop time.Duration `yaml:"graceful_stop,omitempty" mapstructure:"graceful_stop,omitempty"`
 }
 
 // DragonflyConfig is the configuration for benchmarking dragonfly.
@@ -324,6 +366,13 @@ func New() *Config {
 			SeedCache: FixedPoolSeedCacheConfig{
 				Concurrency:      1,
 				RequestTimeoutMS: 1800000,
+			},
+			Worker: FixedPoolWorkerConfig{
+				WorkerID:        0,
+				PreAllocatedVUs: 64,
+				MaxVUs:          512,
+				Duration:        300 * time.Second,
+				Timeout:         30 * time.Second,
 			},
 		},
 	}

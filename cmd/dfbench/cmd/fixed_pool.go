@@ -20,7 +20,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,10 +30,13 @@ import (
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/dataset"
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/plan"
 	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/target"
+	"github.com/dragonflyoss/perf-tests/pkg/fixedpool/worker"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
+
+const exitSignalBase = 128
 
 var fixedPoolCmd = &cobra.Command{
 	Use:           "fixed-pool",
@@ -133,6 +138,135 @@ var fixedPoolSeedCacheCmd = &cobra.Command{
 	},
 }
 
+var fixedPoolWorkerCmd = &cobra.Command{
+	Use:           "worker [flags] SCRIPT [k6 options]",
+	Short:         "Run an independent fixed-pool worker with k6",
+	SilenceErrors: true,
+	Args: func(cmd *cobra.Command, args []string) error {
+		return finishFixedPool(cmd, contract.Tag(contract.InputInvalid, cobra.MinimumNArgs(1)(cmd, args)))
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cleanup, err := newFixedPoolContext(cmd)
+		if err != nil {
+			return finishFixedPool(cmd, err)
+		}
+		defer cleanup()
+		err = runFixedPoolWorker(ctx, args)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return finishFixedPool(cmd, err)
+	},
+}
+
+func runFixedPoolWorker(ctx context.Context, args []string) error {
+	settings := viper.New()
+	settings.AllowEmptyEnv(true)
+	for _, key := range []string{
+		"MANIFEST", "PLAN", "SOURCE_BASE_URL", "HTTP_PROXY", "RATE", "WORKER_ID",
+		"PRE_ALLOCATED_VUS", "MAX_VUS", "DURATION", "TIMEOUT", "GRACEFUL_STOP", "RUN_ID",
+	} {
+		if err := settings.BindEnv(key, key); err != nil {
+			return err
+		}
+		if key != "RUN_ID" && settings.IsSet(key) && settings.GetString(key) == "" {
+			return contract.Tag(contract.InputInvalid, fmt.Errorf("%s: expected a nonempty value", key))
+		}
+	}
+	if err := settings.Unmarshal(&cfg.FixedPool.Worker); err != nil {
+		return contract.Tag(contract.InputInvalid, err)
+	}
+	if !settings.IsSet("GRACEFUL_STOP") {
+		cfg.FixedPool.Worker.GracefulStop = cfg.FixedPool.Worker.Timeout + 5*time.Second
+	}
+	spec, err := worker.PrepareInput(ctx, cfg.FixedPool.Worker)
+	if err != nil {
+		return err
+	}
+	child, err := newK6Command(args, spec)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if value := os.Getenv("RANGE"); value != "" {
+		logrus.Warnf(
+			"worker: RANGE=%q is ignored; PLAN=%q uses range_bytes=%d. "+
+				"To change request size, generate another plan using dfbench fixed-pool plan --range.",
+			value, cfg.FixedPool.Worker.Plan, spec.RangeBytes,
+		)
+	}
+	return runK6(ctx, child)
+}
+
+func newK6Command(args []string, spec worker.Spec) (*exec.Cmd, error) {
+	raw, err := contract.Encode(spec)
+	if err != nil {
+		return nil, err
+	}
+	child := exec.Command("k6", append([]string{"run", "--no-color", args[0]}, args[1:]...)...)
+	for _, pair := range os.Environ() {
+		key, _, _ := strings.Cut(pair, "=")
+		switch key {
+		case "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "WORKER_SPEC", "K6_NO_USAGE_REPORT":
+		default:
+			child.Env = append(child.Env, pair)
+		}
+	}
+	child.Env = append(child.Env, "HTTP_PROXY="+spec.Proxy, "WORKER_SPEC="+string(raw), "K6_NO_USAGE_REPORT=true")
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return child, nil
+}
+
+func runK6(ctx context.Context, child *exec.Cmd) (err error) {
+	started := time.Now().UTC()
+	var code *int
+	startError := ""
+	interrupted := false
+	if err = child.Start(); err != nil {
+		startError = err.Error()
+		err = fmt.Errorf("k6 start: %w", err)
+	} else {
+		done := make(chan error, 1)
+		go func() { done <- child.Wait() }()
+		select {
+		case err = <-done:
+		case <-ctx.Done():
+			interrupted = true
+			_ = child.Process.Signal(syscall.SIGTERM)
+			err = <-done
+		}
+		if child.ProcessState != nil {
+			observed := child.ProcessState.ExitCode()
+			if status, ok := child.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				observed = exitSignalBase + int(status.Signal())
+			}
+			code = &observed
+		}
+		if err != nil {
+			err = fmt.Errorf("k6 wait: %w", err)
+		}
+	}
+	interrupted = interrupted || ctx.Err() != nil
+	raw, recordErr := contract.Encode(struct {
+		Started     string `json:"process_started_at"`
+		Ended       string `json:"process_ended_at"`
+		Exit        *int   `json:"exit_code,omitempty"`
+		Interrupted bool   `json:"interrupted"`
+		StartError  string `json:"start_error,omitempty"`
+	}{started.Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339), code, interrupted, startError})
+	if recordErr != nil {
+		logrus.Warnf("worker: cannot encode exit record: %v", recordErr)
+	} else {
+		_, _ = fmt.Fprintf(os.Stdout, "PROXY_BENCH_FIXED_POOL_WORKER_EXIT_V1 %s", raw)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func fixedPoolNoArgs(cmd *cobra.Command, args []string) error {
 	return finishFixedPool(cmd, contract.Tag(contract.InputInvalid, cobra.NoArgs(cmd, args)))
 }
@@ -194,4 +328,7 @@ func init() {
 		panic(fmt.Errorf("bind fixed-pool seed-cache flags to viper: %w", err))
 	}
 	fixedPoolCmd.AddCommand(fixedPoolSeedCacheCmd)
+
+	fixedPoolWorkerCmd.Flags().SetInterspersed(false)
+	fixedPoolCmd.AddCommand(fixedPoolWorkerCmd)
 }
