@@ -79,4 +79,5 @@ func init() {
 	rootCmd.AddCommand(fileBenchCmd)
 	rootCmd.AddCommand(imageBenchCmd)
 	rootCmd.AddCommand(dfgetBenchCmd)
+	rootCmd.AddCommand(fixedPoolCmd)
 }
