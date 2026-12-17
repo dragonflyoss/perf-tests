@@ -19,6 +19,7 @@ package nydusbench
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dragonflyoss/perf-tests/pkg/nydus"
@@ -119,6 +120,7 @@ func (s *stats) report() *util.Report {
 	}
 
 	report := util.NewReport("nydus-bench")
+	report.SetLabelWidth(20)
 	report.Row("Run", fmt.Sprintf("%d pods %s, %d image(s), %s", total, nodeText, len(result.Images), util.FormatSeconds(result.Elapsed)))
 	if len(result.Images) == 1 {
 		report.Row("Target", result.Images[0])
@@ -135,26 +137,35 @@ func (s *stats) report() *util.Report {
 	report.Row("Failed", fmt.Sprintf("%d of %d (%s)", failed, total, util.FormatPercent(failed, total)))
 	report.Blank()
 
-	report.Cells("Latency (ms)", util.TrendStats)
+	report.Cells("Pod Stages (ms)", util.TrendStats)
 	if schedules := pods.ScheduleCosts(); len(schedules) > 0 {
-		report.Cells("  schedule", util.Latencies(schedules))
+		s.addLatencyRow(report, "  1. schedule", schedules, "kube-scheduler bind")
+	}
+	if setups := pods.PodSetupCosts(); len(setups) > 0 {
+		s.addLatencyRow(report, "  2. pod setup", setups, "pause, CNI, volumes")
 	}
 	if pulls := pods.PullCosts(); len(pulls) > 0 {
-		report.Cells("  pull wait", util.Latencies(pods.PullWaitCosts()))
-		report.Cells("  image pull", util.Latencies(pulls))
+		s.addLatencyRow(report, "  3. pull queue", pods.PullWaitCosts(), "kubelet pull queue")
+		s.addLatencyRow(report, "  4. image pull", pulls, "token/manifest/bootstrap")
 	}
-	if runs := pods.ContainerRunCosts(); len(runs) > 0 {
-		report.Cells("  container run", util.Latencies(runs))
+	if starts := pods.ContainerStartCosts(); len(starts) > 0 {
+		s.addLatencyRow(report, "  5. container start", starts, "nydus mount, shim, runc")
 	}
+	if readiness := pods.ReadinessCosts(); len(readiness) > 0 {
+		s.addLatencyRow(report, "  6. readiness", readiness, "app init, readinessProbe")
+	}
+	report.Blank()
+
+	report.Cells("Pod Startup (ms)", util.TrendStats)
 	if starts := pods.StartCosts(); len(starts) > 0 {
-		report.Cells("  pod start", util.Latencies(starts))
+		s.addLatencyRow(report, "  container started", starts, "stages 1-5")
 	}
-	report.Cells("  pod ready", util.Latencies(pods.ReadyCosts()))
+	s.addLatencyRow(report, "  pod ready", pods.ReadyCosts(), "stages 1-6")
 	report.Blank()
 
 	if result.Containerd.Enabled {
-		report.Cells("Containerd(ms)", otelStats)
-		s.addOTelRow(report, "  auth", &result.Containerd.Auth)
+		report.Cells("Containerd (ms)", otelStats)
+		s.addOTelRow(report, "  token fetch", &result.Containerd.Auth)
 		s.addOTelRow(report, "  manifest head", &result.Containerd.ManifestResolve)
 		s.addOTelRow(report, "  manifest get", &result.Containerd.ManifestFetch)
 		s.addOTelRow(report, "  config", &result.Containerd.Config)
@@ -175,6 +186,18 @@ func (s *stats) report() *util.Report {
 	report.Blank()
 
 	return report
+}
+
+// addLatencyRow appends one latency percentile row with a trailing parenthesized action summary.
+func (s *stats) addLatencyRow(report *util.Report, label string, sorted []time.Duration, note string) {
+	var line strings.Builder
+	for _, cell := range util.Latencies(sorted) {
+		fmt.Fprintf(&line, " %9s", cell)
+	}
+	if note != "" {
+		fmt.Fprintf(&line, "  (%s)", note)
+	}
+	report.Row(label, line.String())
 }
 
 // addOTelRow appends one containerd OTel latency row to report.
@@ -198,14 +221,14 @@ func (s *stats) addMetrics(report *util.Report) {
 	snapCommit := ready.SnapshotOps[nydus.SnapshotOpCommit]
 	snapMounts := ready.SnapshotOps[nydus.SnapshotOpMounts]
 
-	report.Cells("Nydus Hist(ms)", histogramStats)
+	report.Cells("Nydus (ms)", histogramStats)
 	s.addHistogramRow(report, "  bootstrap pull", &ready.BootstrapPull)
 	s.addHistogramRow(report, "  daemon start", &ready.DaemonStart)
-	s.addHistogramRow(report, "  snap prepare", &snapPrepare)
-	s.addHistogramRow(report, "  snap commit", &snapCommit)
-	s.addHistogramRow(report, "  snap mounts", &snapMounts)
-	s.addHistogramRow(report, "  nydus auth", &ready.BackendFetchToken)
-	s.addHistogramRow(report, "  io backend", &ready.BackendOndemand.Op)
+	s.addHistogramRow(report, "  snapshot prepare", &snapPrepare)
+	s.addHistogramRow(report, "  snapshot commit", &snapCommit)
+	s.addHistogramRow(report, "  snapshot mounts", &snapMounts)
+	s.addHistogramRow(report, "  token fetch", &ready.BackendFetchToken)
+	s.addHistogramRow(report, "  io backend read", &ready.BackendOndemand.Op)
 	s.addHistogramRow(report, "  io fuse read", &ready.FSOpRead)
 	s.addHistogramRow(report, "  io fuse all", &ready.FSOpAll)
 	s.addHistogramRow(report, "  prefetch ready", &ready.BackendPrefetch.Op)

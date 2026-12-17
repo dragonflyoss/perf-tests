@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -37,6 +38,9 @@ const (
 
 	// podLabelSelector selects all pods created by the benchmark.
 	podLabelSelector = "component=" + podComponent
+
+	// hostNetworkBasePort is the first port assigned per node to hostNetwork benchmark pods.
+	hostNetworkBasePort int32 = 20000
 )
 
 // WorkloadConfig is the YAML configuration defining workloads for nydus-bench.
@@ -55,6 +59,9 @@ type WorkloadDefaults struct {
 
 	// ImagePullSecrets are Kubernetes secret names for private registries.
 	ImagePullSecrets []string `yaml:"imagePullSecrets,omitempty"`
+
+	// HostNetwork runs benchmark pods in the host network namespace when true.
+	HostNetwork bool `yaml:"hostNetwork,omitempty"`
 
 	// ReadinessProbe is the default container readiness probe.
 	ReadinessProbe *Probe `yaml:"readinessProbe,omitempty"`
@@ -85,6 +92,9 @@ type Workload struct {
 
 	// ImagePullSecrets are Kubernetes secret names for this workload.
 	ImagePullSecrets []string `yaml:"imagePullSecrets,omitempty"`
+
+	// HostNetwork runs this workload in the host network namespace when true.
+	HostNetwork bool `yaml:"hostNetwork,omitempty"`
 
 	// ReadinessProbe overrides the default readiness probe for this workload.
 	ReadinessProbe *Probe `yaml:"readinessProbe,omitempty"`
@@ -223,6 +233,7 @@ func (w *Workload) applyDefaults(defaults WorkloadDefaults, extraLabels map[stri
 		}
 	}
 	out.ImagePullSecrets = secrets
+	out.HostNetwork = out.HostNetwork || defaults.HostNetwork
 
 	if out.ReadinessProbe == nil && defaults.ReadinessProbe != nil {
 		probeCopy := *defaults.ReadinessProbe
@@ -241,7 +252,9 @@ func (w *Workload) applyDefaults(defaults WorkloadDefaults, extraLabels map[stri
 }
 
 // buildPod constructs the Kubernetes Pod manifest for w bound to nodeName.
-func (w *Workload) buildPod(namespace, name, runID, nodeName string) map[string]any {
+// When w.HostNetwork is true and hostPort > 0, it injects BENCH_PORT and rewrites
+// container and HTTP readiness probe ports so multiple pods on one node do not collide.
+func (w *Workload) buildPod(namespace, name, runID, nodeName string, hostPort int32) map[string]any {
 	labels := make(map[string]string, len(w.Labels)+3)
 	maps.Copy(labels, w.Labels)
 	// Internal tracking labels always take precedence so cleanup and watch selectors stay intact.
@@ -254,40 +267,64 @@ func (w *Workload) buildPod(namespace, name, runID, nodeName string) map[string]
 		"image":           w.Image,
 		"imagePullPolicy": "IfNotPresent",
 	}
+
 	if len(w.Command) > 0 {
 		container["command"] = w.Command
 	}
+
 	if len(w.Args) > 0 {
 		container["args"] = w.Args
 	}
+
+	if w.HostNetwork && hostPort > 0 {
+		container["env"] = []any{map[string]any{"name": "BENCH_PORT", "value": strconv.Itoa(int(hostPort))}}
+	}
+
 	if len(w.Ports) > 0 {
 		ports := make([]any, 0, len(w.Ports))
-		for _, p := range w.Ports {
-			pm := map[string]any{"containerPort": p.ContainerPort}
+		for i, p := range w.Ports {
+			port := p.ContainerPort
+			if w.HostNetwork && hostPort > 0 {
+				port = hostPort + int32(i)
+			}
+
+			pm := map[string]any{"containerPort": port}
 			if p.Name != "" {
 				pm["name"] = p.Name
 			}
+
 			ports = append(ports, pm)
 		}
+
 		container["ports"] = ports
 	}
+
 	if w.ReadinessProbe != nil && w.ReadinessProbe.HTTPGet != nil {
+		probePort := w.ReadinessProbe.HTTPGet.Port
+		if w.HostNetwork && hostPort > 0 {
+			probePort = hostPort
+		}
+
 		probe := map[string]any{
 			"httpGet": map[string]any{
 				"path": w.ReadinessProbe.HTTPGet.Path,
-				"port": w.ReadinessProbe.HTTPGet.Port,
+				"port": probePort,
 			},
 			"initialDelaySeconds": w.ReadinessProbe.InitialDelaySeconds,
 		}
+
 		if w.ReadinessProbe.PeriodSeconds > 0 {
 			probe["periodSeconds"] = w.ReadinessProbe.PeriodSeconds
 		}
+
 		if w.ReadinessProbe.TimeoutSeconds > 0 {
 			probe["timeoutSeconds"] = w.ReadinessProbe.TimeoutSeconds
 		}
+
 		if w.ReadinessProbe.FailureThreshold > 0 {
 			probe["failureThreshold"] = w.ReadinessProbe.FailureThreshold
 		}
+
 		container["readinessProbe"] = probe
 	}
 
@@ -298,6 +335,11 @@ func (w *Workload) buildPod(namespace, name, runID, nodeName string) map[string]
 		"tolerations":                   []any{map[string]any{"operator": "Exists"}},
 		"containers":                    []any{container},
 	}
+
+	if w.HostNetwork {
+		spec["hostNetwork"] = true
+	}
+
 	if len(w.ImagePullSecrets) > 0 {
 		secrets := make([]any, 0, len(w.ImagePullSecrets))
 		for _, s := range w.ImagePullSecrets {

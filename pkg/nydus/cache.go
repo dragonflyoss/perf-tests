@@ -91,14 +91,14 @@ func NewCache(dir string) Cache {
 
 // Evict removes all unlocked blobs in the cache directory and returns a summary.
 func (c *cache) Evict() (CacheEvictSummary, error) {
-	blobs, err := c.scan()
+	dir, blobs, err := c.scan()
 	if err != nil {
 		return CacheEvictSummary{}, err
 	}
 
 	var summary CacheEvictSummary
 	for _, b := range blobs {
-		evicted, err := b.evict(c.dir)
+		evicted, err := b.evict(dir)
 		if err != nil {
 			return summary, err
 		}
@@ -115,23 +115,47 @@ func (c *cache) Evict() (CacheEvictSummary, error) {
 }
 
 // scan groups the cache files by blob and removes stale temporary files.
-func (c *cache) scan() ([]*blob, error) {
-	entries, err := os.ReadDir(c.dir)
+// When c.dir is the snapshotter root directory containing a cache/ subdirectory
+// and no direct blob files, it descends into cache/ automatically.
+func (c *cache) scan() (string, []*blob, error) {
+	dir := c.dir
+	blobs, hasCacheSubdir, err := c.scanDir(dir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+		return "", nil, err
+	}
+	if len(blobs) == 0 && hasCacheSubdir {
+		dir = filepath.Join(c.dir, "cache")
+		blobs, _, err = c.scanDir(dir)
+		if err != nil {
+			return "", nil, err
 		}
-
-		return nil, fmt.Errorf("read cache dir %q: %w", c.dir, err)
 	}
 
+	return dir, blobs, nil
+}
+
+// scanDir reads one directory for blob cache files and sweeps stale temporary files.
+func (c *cache) scanDir(dir string) ([]*blob, bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+
+		return nil, false, fmt.Errorf("read cache dir %q: %w", dir, err)
+	}
+
+	hasCacheSubdir := false
 	blobsByID := make(map[string]*blob)
 	for _, entry := range entries {
 		if entry.IsDir() {
+			if entry.Name() == "cache" {
+				hasCacheSubdir = true
+			}
 			continue
 		}
 
-		path := filepath.Join(c.dir, entry.Name())
+		path := filepath.Join(dir, entry.Name())
 		info, err := entry.Info()
 		if err != nil {
 			continue
@@ -163,7 +187,7 @@ func (c *cache) scan() ([]*blob, error) {
 		return cmp.Compare(a.id, b.id)
 	})
 
-	return blobs, nil
+	return blobs, hasCacheSubdir, nil
 }
 
 // blobIDFromFilename returns the ID of the blob a cache filename belongs to, false for a file of no blob.

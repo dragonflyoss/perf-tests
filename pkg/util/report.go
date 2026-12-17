@@ -85,18 +85,32 @@ func (d Downloads) Passed() bool {
 type Report struct {
 	// b buffers the report.
 	b strings.Builder
+
+	// labelWidth is the width of the label column, defaulting to 16.
+	labelWidth int
 }
 
 // NewReport creates a new report titled by the benchmark name.
 func NewReport(name string) *Report {
-	r := &Report{}
+	r := &Report{labelWidth: 16}
 	fmt.Fprintf(&r.b, "\n%s\n\n", name)
 	return r
 }
 
+// SetLabelWidth overrides the label column width used by subsequent Row and Cells calls.
+func (r *Report) SetLabelWidth(width int) {
+	if width > 0 {
+		r.labelWidth = width
+	}
+}
+
 // Row writes a labeled row.
 func (r *Report) Row(label string, text string) {
-	fmt.Fprintf(&r.b, "  %-16s%s\n", label, text)
+	width := r.labelWidth
+	if width <= 0 {
+		width = 16
+	}
+	fmt.Fprintf(&r.b, "  %-*s%s\n", width, label, text)
 }
 
 // Cells writes a labeled row of right-aligned cells, e.g. the latency columns.

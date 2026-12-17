@@ -230,6 +230,7 @@ func TestWorkload_BuildPod(t *testing.T) {
 	tests := []struct {
 		name     string
 		workload Workload
+		hostPort int32
 		check    func(*testing.T, []byte)
 	}{
 		{
@@ -303,11 +304,52 @@ func TestWorkload_BuildPod(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "enables hostNetwork and rewrites ports with BENCH_PORT",
+			workload: Workload{
+				Image:       "registry.example.com/bench/nginx:1.27-nydus-v3",
+				HostNetwork: true,
+				Ports:       []ContainerPort{{Name: "http", ContainerPort: 80}},
+				ReadinessProbe: &Probe{
+					HTTPGet:       &HTTPGetAction{Path: "/", Port: 80},
+					PeriodSeconds: 1,
+				},
+			},
+			hostPort: 20005,
+			check: func(t *testing.T, data []byte) {
+				var p struct {
+					Spec struct {
+						HostNetwork bool `json:"hostNetwork"`
+						Containers  []struct {
+							Env []struct {
+								Name  string `json:"name"`
+								Value string `json:"value"`
+							} `json:"env"`
+							Ports          []ContainerPort `json:"ports"`
+							ReadinessProbe *Probe          `json:"readinessProbe"`
+						} `json:"containers"`
+					} `json:"spec"`
+				}
+				if err := json.Unmarshal(data, &p); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				if !p.Spec.HostNetwork {
+					t.Errorf("hostNetwork = false, want true")
+				}
+				c := p.Spec.Containers[0]
+				if len(c.Env) != 1 || c.Env[0].Name != "BENCH_PORT" || c.Env[0].Value != "20005" {
+					t.Errorf("env = %+v", c.Env)
+				}
+				if len(c.Ports) != 1 || c.Ports[0].ContainerPort != 20005 || c.ReadinessProbe.HTTPGet.Port != 20005 {
+					t.Errorf("ports/probe = %+v %+v", c.Ports, c.ReadinessProbe)
+				}
+			},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(tc.workload.buildPod("nydus-bench", "nydus-bench-abc-0", "abc", "worker-1"))
+			data, err := json.Marshal(tc.workload.buildPod("nydus-bench", "nydus-bench-abc-0", "abc", "worker-1", tc.hostPort))
 			if err != nil {
 				t.Fatalf("marshal pod: %v", err)
 			}

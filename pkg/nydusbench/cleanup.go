@@ -23,10 +23,20 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dragonflyoss/perf-tests/pkg/nydus"
 	"github.com/dragonflyoss/perf-tests/pkg/util"
+	humanize "github.com/dustin/go-humanize"
 	"github.com/sirupsen/logrus"
+)
+
+const (
+	// cacheEvictRetries bounds retries when an exiting nydusd briefly holds .gc.lock after pod deletion.
+	cacheEvictRetries = 10
+
+	// cacheEvictRetryInterval is the delay between cache eviction retries when blobs are still locked.
+	cacheEvictRetryInterval = 500 * time.Millisecond
 )
 
 // CleanupSummary reports aggregated cleanup actions performed across target nodes.
@@ -90,8 +100,9 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		return err
 	}
 
-	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%d skipped), page cache dropped=%v\n",
-		len(nodes), summary.ImagesRemoved, summary.CacheEvicted.EvictedBlobs, summary.CacheEvicted.SkippedBlobs, summary.PageCacheDropped)
+	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%s, %d skipped), page cache dropped=%v\n",
+		len(nodes), summary.ImagesRemoved, summary.CacheEvicted.EvictedBlobs, humanize.IBytes(summary.CacheEvicted.EvictedBytes),
+		summary.CacheEvicted.SkippedBlobs, summary.PageCacheDropped)
 
 	return nil
 }
@@ -173,23 +184,43 @@ func (a *nodeAgent) removeImages(ctx context.Context, images []string) (int, err
 	return removed, nil
 }
 
-// evictCache runs evict-cache inside the node agent pod and returns the eviction summary.
+// evictCache runs evict-cache inside the node agent pod, descending into a cache/
+// subdirectory when CacheDir points at the snapshotter root and retrying briefly
+// if an exiting nydusd still holds .gc.lock.
 func (a *nodeAgent) evictCache(ctx context.Context) (nydus.CacheEvictSummary, error) {
-	out, err := a.exec(ctx, "dfbench", "nydus-bench", "evict-cache", "--dir", a.config.CacheDir)
-	if err != nil {
-		return nydus.CacheEvictSummary{}, fmt.Errorf("evict nydus cache on %s: %w \nmessage: %s", a.nodeName, err, util.Stderr(err))
+	script := `dir="$1"; if [ -d "$dir/cache" ]; then dir="$dir/cache"; fi; exec dfbench nydus-bench evict-cache --dir "$dir"`
+
+	var total nydus.CacheEvictSummary
+	for attempt := range cacheEvictRetries {
+		out, err := a.exec(ctx, "sh", "-c", script, "_", a.config.CacheDir)
+		if err != nil {
+			return total, fmt.Errorf("evict nydus cache on %s: %w \nmessage: %s", a.nodeName, err, util.Stderr(err))
+		}
+
+		var pass nydus.CacheEvictSummary
+		if err := json.Unmarshal(out, &pass); err != nil {
+			return total, fmt.Errorf("decode evict-cache output on %s: %w", a.nodeName, err)
+		}
+
+		total.EvictedBlobs += pass.EvictedBlobs
+		total.EvictedBytes += pass.EvictedBytes
+		total.SkippedBlobs = pass.SkippedBlobs
+		if pass.SkippedBlobs == 0 || attempt == cacheEvictRetries-1 {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			return total, ctx.Err()
+		case <-time.After(cacheEvictRetryInterval):
+		}
 	}
 
-	var summary nydus.CacheEvictSummary
-	if err := json.Unmarshal(out, &summary); err != nil {
-		return nydus.CacheEvictSummary{}, fmt.Errorf("decode evict-cache output on %s: %w", a.nodeName, err)
+	if total.SkippedBlobs > 0 {
+		logrus.Warnf("%d blob(s) in %s remained locked by active daemons on %s and were skipped", total.SkippedBlobs, a.config.CacheDir, a.nodeName)
 	}
 
-	if summary.SkippedBlobs > 0 {
-		logrus.Warnf("%d blob(s) in %s remained locked by active daemons on %s and were skipped", summary.SkippedBlobs, a.config.CacheDir, a.nodeName)
-	}
-
-	return summary, nil
+	return total, nil
 }
 
 // dropPageCache flushes dirty pages and drops the Linux page, dentry and inode caches on this node.

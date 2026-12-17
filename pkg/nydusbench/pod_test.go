@@ -28,53 +28,64 @@ import (
 
 func TestPodSample_ApplyEvents(t *testing.T) {
 	tests := []struct {
-		name             string
-		scheduleCost     time.Duration
-		startCost        time.Duration
-		eventMsg         string
-		wantPresent      bool
-		wantPull         time.Duration
-		wantPullWait     time.Duration
-		wantContainerRun time.Duration
+		name               string
+		scheduleCost       time.Duration
+		podSetupCost       time.Duration
+		startCost          time.Duration
+		eventMsg           string
+		wantPresent        bool
+		wantPull           time.Duration
+		wantPullWait       time.Duration
+		wantContainerStart time.Duration
 	}{
 		{
-			name:             "cold pull with kubelet waiting",
-			scheduleCost:     50 * time.Millisecond,
-			startCost:        850 * time.Millisecond,
-			eventMsg:         `Successfully pulled image "nginx:nydus-v3" in 250ms (550ms including waiting). Image size: 12345 bytes.`,
-			wantPull:         250 * time.Millisecond,
-			wantPullWait:     300 * time.Millisecond,
-			wantContainerRun: 250 * time.Millisecond,
+			name:               "cold pull with kubelet waiting",
+			scheduleCost:       50 * time.Millisecond,
+			podSetupCost:       100 * time.Millisecond,
+			startCost:          950 * time.Millisecond,
+			eventMsg:           `Successfully pulled image "nginx:nydus-v3" in 250ms (550ms including waiting). Image size: 12345 bytes.`,
+			wantPull:           250 * time.Millisecond,
+			wantPullWait:       300 * time.Millisecond,
+			wantContainerStart: 250 * time.Millisecond,
 		},
 		{
-			name:             "cold pull without waiting",
-			scheduleCost:     20 * time.Millisecond,
-			startCost:        620 * time.Millisecond,
-			eventMsg:         `Successfully pulled image "nginx:nydus-v3" in 200ms. Image size: 12345 bytes.`,
-			wantPull:         200 * time.Millisecond,
-			wantPullWait:     0,
-			wantContainerRun: 400 * time.Millisecond,
+			name:               "cold pull without waiting",
+			scheduleCost:       20 * time.Millisecond,
+			podSetupCost:       80 * time.Millisecond,
+			startCost:          700 * time.Millisecond,
+			eventMsg:           `Successfully pulled image "nginx:nydus-v3" in 200ms. Image size: 12345 bytes.`,
+			wantPull:           200 * time.Millisecond,
+			wantPullWait:       0,
+			wantContainerStart: 400 * time.Millisecond,
 		},
 		{
-			name:             "local cache hit already present",
-			scheduleCost:     20 * time.Millisecond,
-			startCost:        300 * time.Millisecond,
-			eventMsg:         `Container image "nginx:nydus-v3" already present on machine`,
-			wantPresent:      true,
-			wantPull:         0,
-			wantPullWait:     0,
-			wantContainerRun: 280 * time.Millisecond,
+			name:               "local cache hit already present",
+			scheduleCost:       20 * time.Millisecond,
+			podSetupCost:       60 * time.Millisecond,
+			startCost:          360 * time.Millisecond,
+			eventMsg:           `Container image "nginx:nydus-v3" already present on machine`,
+			wantPresent:        true,
+			wantPull:           0,
+			wantPullWait:       0,
+			wantContainerStart: 280 * time.Millisecond,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &PodSample{HasSchedule: true, ScheduleCost: tc.scheduleCost, HasStart: true, StartCost: tc.startCost}
+			s := &PodSample{
+				HasSchedule:  true,
+				ScheduleCost: tc.scheduleCost,
+				HasPodSetup:  true,
+				PodSetupCost: tc.podSetupCost,
+				HasStart:     true,
+				StartCost:    tc.startCost,
+			}
 			s.applyEvents([]util.Event{{Reason: "Pulled", Message: tc.eventMsg}})
 
-			if s.AlreadyPresent != tc.wantPresent || s.PullCost != tc.wantPull || s.PullWaitCost != tc.wantPullWait || s.ContainerRunCost != tc.wantContainerRun {
-				t.Errorf("sample = %+v, want present=%v pull=%v wait=%v run=%v",
-					s, tc.wantPresent, tc.wantPull, tc.wantPullWait, tc.wantContainerRun)
+			if s.AlreadyPresent != tc.wantPresent || s.PullCost != tc.wantPull || s.PullWaitCost != tc.wantPullWait || s.ContainerStartCost != tc.wantContainerStart {
+				t.Errorf("sample = %+v, want present=%v pull=%v wait=%v containerStart=%v",
+					s, tc.wantPresent, tc.wantPull, tc.wantPullWait, tc.wantContainerStart)
 			}
 		})
 	}
@@ -93,14 +104,16 @@ func TestPodSample_Update(t *testing.T) {
 			at  time.Duration
 			pod util.Pod
 		}
-		wantPending  int
-		wantErr      bool
-		wantSchedule time.Duration
-		wantStart    time.Duration
-		wantReady    time.Duration
+		wantPending   int
+		wantErr       bool
+		wantSchedule  time.Duration
+		wantPodSetup  time.Duration
+		wantStart     time.Duration
+		wantReadiness time.Duration
+		wantReady     time.Duration
 	}{
 		{
-			name: "scheduled then running then ready",
+			name: "scheduled then pod setup then running then ready",
 			updates: []struct {
 				at  time.Duration
 				pod util.Pod
@@ -112,6 +125,16 @@ func TestPodSample_Update(t *testing.T) {
 						p.Metadata.Name = podName
 						p.Metadata.UID = podUID
 						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodScheduled, Status: util.ConditionTrue}}
+						return p
+					}(),
+				},
+				{
+					at: 200 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodReadyToStartContainers, Status: util.ConditionTrue}}
 						return p
 					}(),
 				},
@@ -141,10 +164,12 @@ func TestPodSample_Update(t *testing.T) {
 					}(),
 				},
 			},
-			wantPending:  0,
-			wantSchedule: 40 * time.Millisecond,
-			wantStart:    800 * time.Millisecond,
-			wantReady:    1200 * time.Millisecond,
+			wantPending:   0,
+			wantSchedule:  40 * time.Millisecond,
+			wantPodSetup:  160 * time.Millisecond,
+			wantStart:     800 * time.Millisecond,
+			wantReadiness: 400 * time.Millisecond,
+			wantReady:     1200 * time.Millisecond,
 		},
 		{
 			name: "ready without prior running event sets start cost",
@@ -211,8 +236,9 @@ func TestPodSample_Update(t *testing.T) {
 				}
 				return
 			}
-			if s.Err != nil || s.ScheduleCost != tc.wantSchedule || s.StartCost != tc.wantStart || s.ReadyCost != tc.wantReady {
-				t.Errorf("sample = %+v, want schedule=%v start=%v ready=%v", s, tc.wantSchedule, tc.wantStart, tc.wantReady)
+			if s.Err != nil || s.ScheduleCost != tc.wantSchedule || s.PodSetupCost != tc.wantPodSetup || s.StartCost != tc.wantStart || s.ReadinessCost != tc.wantReadiness || s.ReadyCost != tc.wantReady {
+				t.Errorf("sample = %+v, want schedule=%v podSetup=%v start=%v readiness=%v ready=%v",
+					s, tc.wantSchedule, tc.wantPodSetup, tc.wantStart, tc.wantReadiness, tc.wantReady)
 			}
 		})
 	}

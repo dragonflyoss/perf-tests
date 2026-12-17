@@ -104,6 +104,28 @@ func TestCache_Evict(t *testing.T) {
 			wantBytes:   false,
 			wantGone:    []string{"blob-linked.blob.meta"},
 		},
+		{
+			name: "descends into cache subdir when given snapshotter root dir",
+			setup: func(t *testing.T) string {
+				root := t.TempDir()
+				cacheDir := filepath.Join(root, "cache")
+				if err := os.Mkdir(cacheDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cacheDir, "blob-root.blob.data"), make([]byte, 4096), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "metadata.db"), []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return root
+			},
+			wantEvicted: 1,
+			wantSkipped: 0,
+			wantBytes:   true,
+			wantGone:    []string{filepath.Join("cache", "blob-root.blob.data")},
+			wantKept:    []string{"metadata.db"},
+		},
 	}
 
 	for _, tc := range tests {

@@ -112,33 +112,37 @@ nydus-bench
   Pods            20 total, 20 succeeded
   Failed          0 of 20 (0.00%)
 
-  Latency (ms)          min      avg      med    p(90)    p(95)    p(99)      max
-    schedule          12.00    24.50    22.00    38.00    44.00    52.00    52.00
-    pull wait          0.00  1827.80  1682.00  3380.00  3620.00  3830.00  3830.00
-    image pull       185.00   312.40   298.00   440.00   490.00   520.00   520.00
-    container run    142.00   285.10   260.00   410.00   450.00   490.00   490.00
-    pod start        340.00  2430.50  2250.00  4210.00  4520.00  4810.00  4810.00
-    pod ready        510.00  2760.80  2590.00  4580.00  4910.00  5240.00  5240.00
+  Pod Stages (ms)            min       avg       med     p(90)     p(95)     p(99)       max
+    1. schedule            12.00     24.50     22.00     38.00     44.00     52.00     52.00  (kube-scheduler bind)
+    2. pod setup           80.00    120.40    110.00    180.00    210.00    240.00    240.00  (pause, CNI, volumes)
+    3. pull queue           0.00   1827.80   1682.00   3380.00   3620.00   3830.00   3830.00  (kubelet pull queue)
+    4. image pull         185.00    312.40    298.00    440.00    490.00    520.00    520.00  (token/manifest/bootstrap)
+    5. container start    142.00    285.10    260.00    410.00    450.00    490.00    490.00  (nydus mount, shim, runc)
+    6. readiness           90.00    330.30    310.00    520.00    580.00    640.00    640.00  (app init, readinessProbe)
 
-  Containerd(ms)      count      ok%      min      avg      med    p(90)    p(95)    p(99)      max
-    auth                 20  100.00%    28.10    44.20    41.50    62.00    71.00    84.00    84.00
-    manifest head        20  100.00%    11.20    19.80    18.40    29.00    34.00    41.00    41.00
-    manifest get         20  100.00%    14.50    26.30    24.10    39.00    45.00    52.00    52.00
-    config               20  100.00%     9.80    18.40    17.20    28.00    31.00    37.00    37.00
-    bootstrap            20  100.00%    41.00    88.60    82.00   134.00   152.00   176.00   176.00
+  Pod Startup (ms)           min       avg       med     p(90)     p(95)     p(99)       max
+    container started     420.00   2570.20   2380.00   4390.00   4710.00   5050.00   5050.00  (stages 1-5)
+    pod ready             510.00   2900.50   2690.00   4880.00   5210.00   5540.00   5540.00  (stages 1-6)
 
-  Nydus Hist(ms)      count      ok%      avg    p(50)    p(90)    p(95)    p(99)
-    bootstrap pull       20  100.00%   132.40   125.00   188.00   194.00   199.00
-    daemon start         20  100.00%   168.50   155.00   280.00   340.00   390.00
-    snap prepare         60  100.00%     3.80     2.90     6.80     7.40     7.90
-    snap commit          20  100.00%     2.10     1.60     3.40     3.80     4.00
-    snap mounts          20  100.00%     6.10     4.80    11.20    13.50    15.10
-    nydus auth           20  100.00%    36.20    31.00    58.00    61.50    63.80
-    io backend          412  100.00%    29.60    24.00    56.00    72.00   118.00
-    io fuse read      18420  100.00%     2.10     1.20     4.10     7.80    19.50
-    io fuse all       29100  100.00%     1.40     0.90     2.80     5.20    14.00
-    prefetch ready     640  100.00%    45.20    36.00    88.00   112.00   180.00
-    prefetch end       2480  100.00%    51.80    42.00   104.00   128.00   224.00
+  Containerd (ms)          count       ok%       min       avg       med     p(90)     p(95)     p(99)       max
+    token fetch               20   100.00%     28.10     44.20     41.50     62.00     71.00     84.00     84.00
+    manifest head             20   100.00%     11.20     19.80     18.40     29.00     34.00     41.00     41.00
+    manifest get              20   100.00%     14.50     26.30     24.10     39.00     45.00     52.00     52.00
+    config                    20   100.00%      9.80     18.40     17.20     28.00     31.00     37.00     37.00
+    bootstrap                 20   100.00%     41.00     88.60     82.00    134.00    152.00    176.00    176.00
+
+  Nydus (ms)               count       ok%       avg     p(50)     p(90)     p(95)     p(99)
+    bootstrap pull            20   100.00%    132.40    125.00    188.00    194.00    199.00
+    daemon start              20   100.00%    168.50    155.00    280.00    340.00    390.00
+    snapshot prepare          60   100.00%      3.80      2.90      6.80      7.40      7.90
+    snapshot commit           20   100.00%      2.10      1.60      3.40      3.80      4.00
+    snapshot mounts           20   100.00%      6.10      4.80     11.20     13.50     15.10
+    token fetch               20   100.00%     36.20     31.00     58.00     61.50     63.80
+    io backend read          412   100.00%     29.60     24.00     56.00     72.00    118.00
+    io fuse read           18420   100.00%      2.10      1.20      4.10      7.80     19.50
+    io fuse all            29100   100.00%      1.40      0.90      2.80      5.20     14.00
+    prefetch ready           640   100.00%     45.20     36.00     88.00    112.00    180.00
+    prefetch end            2480   100.00%     51.80     42.00    104.00    128.00    224.00
 
   Prefetch Tasks  48 total, 48 succeeded (100.00%), waited 18.2s
   Backend I/O     186.4 MiB ondemand (http: 186.4 MiB), 1.42 GiB prefetch (http: 1.42 GiB)
@@ -151,9 +155,10 @@ nydus-bench
 
 | Row              | Meaning                                                                            |
 | ---------------- | ---------------------------------------------------------------------------------- |
-| `Latency`        | Schedule, pull queue wait, image pull, container run, pod start, and pod ready.    |
+| `Pod Stages`     | Sequential per-stage latency from schedule and pod setup through readiness probe.  |
+| `Pod Startup`    | End-to-end latency from pod creation to container started (1-5) and ready (1-6).   |
 | `Containerd`     | Registry bearer auth, manifest `HEAD`/`GET`, config, and bootstrap HTTP from OTel. |
-| `Nydus Hist`     | Prometheus histogram deltas from `nydus-snapshotter` `/metrics` across nodes.      |
+| `Nydus`          | Prometheus histogram deltas from `nydus-snapshotter` `/metrics` across nodes.      |
 | `Prefetch Tasks` | Background prefetch task completions and time waited for prefetch to settle.       |
 | `Backend I/O`    | On-demand and prefetch bytes fetched from backend, broken down by `source`.        |
 | `Local Cache`    | Local blob cache read hits, writes, and live cached coverage across nodes.         |

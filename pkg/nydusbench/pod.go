@@ -35,6 +35,9 @@ const (
 
 	// conditionTypePodScheduled is the Kubernetes PodScheduled condition type.
 	conditionTypePodScheduled = "PodScheduled"
+
+	// conditionTypePodReadyToStartContainers is the Kubernetes PodReadyToStartContainers condition type.
+	conditionTypePodReadyToStartContainers = "PodReadyToStartContainers"
 )
 
 var (
@@ -77,6 +80,12 @@ type PodSample struct {
 	// ScheduleCost is the elapsed time from batch create to PodScheduled=True.
 	ScheduleCost time.Duration
 
+	// HasPodSetup is true when kubelet finished setting up the pod sandbox, network and volumes (PodReadyToStartContainers=True).
+	HasPodSetup bool
+
+	// PodSetupCost is the elapsed time from PodScheduled to PodReadyToStartContainers.
+	PodSetupCost time.Duration
+
 	// AlreadyPresent is true when kubelet reported the image was already cached on the node.
 	AlreadyPresent bool
 
@@ -95,8 +104,11 @@ type PodSample struct {
 	// StartCost is the elapsed time from batch create to container Running.
 	StartCost time.Duration
 
-	// ContainerRunCost is the elapsed time from image pulled to container Running.
-	ContainerRunCost time.Duration
+	// ContainerStartCost is the elapsed time from sandbox and image ready to container Running.
+	ContainerStartCost time.Duration
+
+	// ReadinessCost is the elapsed time from container Running to PodReady=True.
+	ReadinessCost time.Duration
 
 	// ReadyCost is the elapsed time from batch create to PodReady=True.
 	ReadyCost time.Duration
@@ -116,17 +128,25 @@ func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
 		s.ScheduleCost = max(recvTime.Sub(createStart), 0)
 	}
 
+	if !s.HasPodSetup && s.isPodReadyToStartContainers(p) {
+		s.HasPodSetup = true
+		s.PodSetupCost = max(recvTime.Sub(createStart)-s.ScheduleCost, 0)
+	}
+
 	if !s.HasStart && s.isContainerRunning(p) {
 		s.HasStart = true
 		s.StartCost = max(recvTime.Sub(createStart), 0)
+		s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost, 0)
 	}
 
 	if s.isPodReady(p) {
 		if !s.HasStart {
 			s.HasStart = true
 			s.StartCost = max(recvTime.Sub(createStart), 0)
+			s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost, 0)
 		}
 		s.ReadyCost = max(recvTime.Sub(createStart), 0)
+		s.ReadinessCost = max(s.ReadyCost-s.StartCost, 0)
 		logrus.Debugf("pod %s ready on %s in %s", s.Name, s.Node, s.ReadyCost.Round(time.Millisecond))
 		return true
 	}
@@ -170,7 +190,7 @@ func (s *PodSample) applyEvents(events []util.Event) {
 	}
 
 	if s.HasStart {
-		s.ContainerRunCost = max(s.StartCost-s.ScheduleCost-s.PullWaitCost-s.PullCost, 0)
+		s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost-s.PullWaitCost-s.PullCost, 0)
 	}
 }
 
@@ -178,6 +198,17 @@ func (s *PodSample) applyEvents(events []util.Event) {
 func (s *PodSample) isPodScheduled(p util.Pod) bool {
 	for _, c := range p.Status.Conditions {
 		if c.Type == conditionTypePodScheduled && c.Status == util.ConditionTrue {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isPodReadyToStartContainers reports whether p has condition PodReadyToStartContainers=True.
+func (s *PodSample) isPodReadyToStartContainers(p util.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == conditionTypePodReadyToStartContainers && c.Status == util.ConditionTrue {
 			return true
 		}
 	}
@@ -295,6 +326,13 @@ func (ps PodSamples) ScheduleCosts() []time.Duration {
 	})
 }
 
+// PodSetupCosts returns sorted PodScheduled to PodReadyToStartContainers durations.
+func (ps PodSamples) PodSetupCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.PodSetupCost, s.HasPodSetup
+	})
+}
+
 // PullCosts returns sorted image pull durations of cold-pulled pods.
 func (ps PodSamples) PullCosts() []time.Duration {
 	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
@@ -309,10 +347,17 @@ func (ps PodSamples) PullWaitCosts() []time.Duration {
 	})
 }
 
-// ContainerRunCosts returns sorted durations from image pulled to container running.
-func (ps PodSamples) ContainerRunCosts() []time.Duration {
+// ContainerStartCosts returns sorted durations from sandbox and image ready to container running.
+func (ps PodSamples) ContainerStartCosts() []time.Duration {
 	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
-		return s.ContainerRunCost, s.HasStart
+		return s.ContainerStartCost, s.HasStart
+	})
+}
+
+// ReadinessCosts returns sorted durations from container running to PodReady.
+func (ps PodSamples) ReadinessCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.ReadinessCost, s.HasStart
 	})
 }
 
@@ -339,13 +384,20 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 	samples := make(PodSamples, 0, len(bindings))
 	pending := make(map[string]*PodSample, len(bindings))
 	manifests := make([]any, 0, len(bindings))
+	nodePorts := make(map[string]int32)
 	for i := range bindings {
 		binding := &bindings[i]
 		name := fmt.Sprintf("nydus-bench-%s-%d", runID, i)
 		sample := &PodSample{Name: name, Node: binding.nodeName, Image: binding.workload.Image}
 		samples = append(samples, sample)
 		pending[name] = sample
-		manifests = append(manifests, binding.workload.buildPod(b.config.Namespace, name, runID, binding.nodeName))
+
+		var hostPort int32
+		if binding.workload.HostNetwork {
+			hostPort = hostNetworkBasePort + nodePorts[binding.nodeName]
+			nodePorts[binding.nodeName] += int32(max(len(binding.workload.Ports), 1))
+		}
+		manifests = append(manifests, binding.workload.buildPod(b.config.Namespace, name, runID, binding.nodeName, hostPort))
 	}
 
 	watchCtx, cancelWatch := context.WithCancel(ctx)
