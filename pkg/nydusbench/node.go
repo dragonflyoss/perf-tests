@@ -30,8 +30,13 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// agentComponent is the component label of the node agent pods.
-const agentComponent = "nydus-bench-agent"
+const (
+	// agentComponent is the component label of the node agent pods.
+	agentComponent = "nydus-bench-agent"
+
+	// agentLabelSelector selects all node agent pods created by the benchmark.
+	agentLabelSelector = "component=" + agentComponent
+)
 
 // agentSelector returns the label selector for all node agent pods in runID.
 func (b *nydusBench) agentSelector(runID string) string {
@@ -67,12 +72,19 @@ func (b *nydusBench) startNodeAgents(ctx context.Context, nodeNames []string, ru
 
 	for _, p := range pods {
 		if p.Status.Phase == util.PodFailed {
-			logs, err := util.PodLogs(context.WithoutCancel(ctx), b.config.Namespace, p.Metadata.Name)
-			if err != nil {
-				logs = err.Error()
+			detail := p.Status.Message
+			if detail == "" {
+				var logErr error
+				detail, logErr = util.PodLogs(context.WithoutCancel(ctx), b.config.Namespace, p.Metadata.Name)
+				if logErr != nil {
+					detail = logErr.Error()
+				}
 			}
 			b.stopNodeAgents(context.WithoutCancel(ctx), runID)
-			return nil, fmt.Errorf("agent pod %s failed on %s: %s", p.Metadata.Name, p.Spec.NodeName, logs)
+			if p.Status.Reason != "" {
+				return nil, fmt.Errorf("agent pod %s failed on %s (%s): %s", p.Metadata.Name, p.Spec.NodeName, p.Status.Reason, detail)
+			}
+			return nil, fmt.Errorf("agent pod %s failed on %s: %s", p.Metadata.Name, p.Spec.NodeName, detail)
 		}
 	}
 

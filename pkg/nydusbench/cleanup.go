@@ -70,6 +70,14 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		return err
 	}
 
+	if err := util.DeletePods(ctx, b.config.Namespace, podLabelSelector); err != nil {
+		return fmt.Errorf("delete benchmark pods: %w", err)
+	}
+
+	if err := util.DeletePods(ctx, b.config.Namespace, agentLabelSelector); err != nil {
+		return fmt.Errorf("delete agent pods: %w", err)
+	}
+
 	agentID := b.newID()
 	agents, err := b.startNodeAgents(ctx, nodes, agentID, false)
 	if err != nil {
@@ -88,12 +96,8 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 	return nil
 }
 
-// cleanupNodes deletes lingering benchmark pods once, then cleans all target nodes concurrently.
+// cleanupNodes cleans all target nodes concurrently.
 func (b *nydusBench) cleanupNodes(ctx context.Context, agents []*nodeAgent, images []string) (CleanupSummary, error) {
-	// Delete any lingering benchmark pods first so containerd releases snapshot references across all nodes.
-	if err := util.DeletePods(ctx, b.config.Namespace, podLabelSelector); err != nil {
-		return CleanupSummary{}, fmt.Errorf("delete benchmark pods: %w", err)
-	}
 
 	summaries := make([]CleanupSummary, len(agents))
 	errs := make([]error, len(agents))
@@ -154,19 +158,16 @@ func (a *nodeAgent) cleanup(ctx context.Context, images []string) (CleanupSummar
 func (a *nodeAgent) removeImages(ctx context.Context, images []string) (int, error) {
 	removed := 0
 	for _, image := range images {
-		script := `set -e
-if [ -n "$(crictl images -q "$1")" ]; then
-  crictl rmi "$1" >/dev/null
-  echo removed
-fi`
-		out, err := a.exec(ctx, "sh", "-c", script, "_", image)
-		if err != nil {
-			return removed, fmt.Errorf("remove image %s on %s: %w \nmessage: %s", image, a.nodeName, err, util.Stderr(err))
+		if _, err := a.exec(ctx, "crictl", "rmi", image); err != nil {
+			stderr := util.Stderr(err)
+			if strings.Contains(strings.ToLower(stderr), "no such image") {
+				continue
+			}
+
+			return removed, fmt.Errorf("remove image %s on %s: %w \nmessage: %s", image, a.nodeName, err, stderr)
 		}
 
-		if strings.TrimSpace(string(out)) == "removed" {
-			removed++
-		}
+		removed++
 	}
 
 	return removed, nil
