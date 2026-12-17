@@ -79,7 +79,7 @@ spec:
         - name: kubeconfig
           secret:
             secretName: nydus-bench-kubeconfig
-        # kubectl create configmap nydus-bench-workload --from-file=workload.yaml=workloads/single-image.yaml
+        # kubectl create configmap nydus-bench-workload --from-file=workload.yaml=workloads/single.yaml
         - name: workload
           configMap:
             name: nydus-bench-workload

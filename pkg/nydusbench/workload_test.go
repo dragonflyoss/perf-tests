@@ -29,7 +29,7 @@ import (
 func TestNydusBench_LoadWorkloads(t *testing.T) {
 	dir := t.TempDir()
 
-	singleFile := filepath.Join(dir, "single-image.yaml")
+	singleFile := filepath.Join(dir, "single.yaml")
 	if err := os.WriteFile(singleFile, []byte(`
 defaults:
   readinessProbe:
@@ -46,8 +46,8 @@ workloads:
 		t.Fatal(err)
 	}
 
-	multiFile := filepath.Join(dir, "multi-image.yaml")
-	if err := os.WriteFile(multiFile, []byte(`
+	mixedFile := filepath.Join(dir, "mixed.yaml")
+	if err := os.WriteFile(mixedFile, []byte(`
 defaults:
   labels:
     suite: nydus-v3
@@ -80,7 +80,7 @@ workloads:
 		check      func(*testing.T, Workloads)
 	}{
 		{
-			name: "single image with replicas and pod labels",
+			name: "single workload with replicas and pod labels",
 			mutate: func(c *config.NydusBenchConfig) {
 				c.WorkloadPath = singleFile
 				c.PodLabels = []string{"env=perf", "tier=nydus"}
@@ -98,9 +98,9 @@ workloads:
 			},
 		},
 		{
-			name: "multiple distinct images with defaults",
+			name: "mixed workloads with defaults",
 			mutate: func(c *config.NydusBenchConfig) {
-				c.WorkloadPath = multiFile
+				c.WorkloadPath = mixedFile
 				c.PodLabels = []string{"custom=yes"}
 			},
 			wantCount:  3,
@@ -117,7 +117,7 @@ workloads:
 		{
 			name: "cli replicas overrides per-workload replicas",
 			mutate: func(c *config.NydusBenchConfig) {
-				c.WorkloadPath = multiFile
+				c.WorkloadPath = mixedFile
 				c.Replicas = 4
 			},
 			wantCount:  8,

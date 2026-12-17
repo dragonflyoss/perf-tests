@@ -7,35 +7,35 @@ lifecycle latencies, containerd pull breakdown (via OpenTelemetry), and `nydus-s
 
 - Nodes running upstream `containerd` and `nydus-snapshotter` v3 (serving `/metrics` on `127.0.0.1:4010`).
 - Target nodes labeled `d7y.io/nydus-snapshotter=true` (or pass `--node-selector`).
-- Optional, for containerd auth/manifest/config/bootstrap breakdown: run on each target node to enable OTLP export:
+- Containerd OTLP export enabled on each target node for auth/manifest/config/bootstrap breakdown:
 
-  ```shell
-  sudo mkdir -p /etc/systemd/system/containerd.service.d && \
-  sudo tee /etc/systemd/system/containerd.service.d/otel.conf >/dev/null <<'EOF'
-  [Service]
-  Environment="OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318"
-  Environment="OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
-  Environment="OTEL_SERVICE_NAME=containerd"
-  Environment="OTEL_TRACES_SAMPLER=always_on"
-  EOF
-  sudo systemctl daemon-reload && sudo systemctl restart containerd
-  ```
+```shell
+sudo mkdir -p /etc/systemd/system/containerd.service.d
+cat <<'EOF' | sudo tee /etc/systemd/system/containerd.service.d/otel.conf >/dev/null
+[Service]
+Environment="OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318"
+Environment="OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
+Environment="OTEL_SERVICE_NAME=containerd"
+Environment="OTEL_TRACES_SAMPLER=always_on"
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart containerd
+```
 
-  To disable it afterwards:
+To disable it afterwards:
 
-  ```shell
-  sudo rm -f /etc/systemd/system/containerd.service.d/otel.conf && \
-    sudo systemctl daemon-reload && sudo systemctl restart containerd
-  ```
+```shell
+sudo rm -f /etc/systemd/system/containerd.service.d/otel.conf
+sudo systemctl daemon-reload && sudo systemctl restart containerd
+```
 
 ## Run in Kubernetes
 
-1. Create the namespace, kubeconfig secret, and workload ConfigMap (see `workloads/single-image.yaml` and
-   `workloads/multi-image.yaml`):
+1. Create the namespace, kubeconfig secret, and workload ConfigMap (see `workloads/single.yaml` and
+   `workloads/mixed.yaml`):
 
    ```shell
    kubectl create namespace nydus-bench
-   kubectl create configmap nydus-bench-workload -n nydus-bench --from-file=workload.yaml=workloads/single-image.yaml
+   kubectl create configmap nydus-bench-workload -n nydus-bench --from-file=workload.yaml=workloads/single.yaml
    ```
 
 2. Edit `args` in `nydus-bench.yaml` (`--node-selector`, `--replicas`, `--pod-label`, `--image-pull-secret`).
@@ -63,8 +63,8 @@ Install `dfbench`, it uses the current `kubectl` context:
 
 ```shell
 go install github.com/dragonflyoss/perf-tests/cmd/dfbench@latest
-dfbench nydus-bench cleanup -f tools/nydus-bench/workloads/single-image.yaml
-dfbench nydus-bench -f tools/nydus-bench/workloads/single-image.yaml --replicas 20 --pod-label env=bench
+dfbench nydus-bench cleanup -f tools/nydus-bench/workloads/single.yaml
+dfbench nydus-bench -f tools/nydus-bench/workloads/single.yaml --replicas 20 --pod-label env=bench
 ```
 
 Pin a single node with `--node-selector kubernetes.io/hostname=<node>`. For a local disk cache-hit run after a cold
@@ -72,7 +72,7 @@ run, drop only the page cache:
 
 ```shell
 dfbench nydus-bench cleanup --clean-containerd-images=false --clean-cache=false --drop-page-cache=true
-dfbench nydus-bench -f tools/nydus-bench/workloads/single-image.yaml --replicas 20
+dfbench nydus-bench -f tools/nydus-bench/workloads/single.yaml --replicas 20
 ```
 
 ## Knobs
