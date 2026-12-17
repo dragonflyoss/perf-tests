@@ -120,7 +120,7 @@ func (s *stats) report() *util.Report {
 	}
 
 	report := util.NewReport("nydus-bench")
-	report.SetLabelWidth(20)
+	report.SetLabelWidth(23)
 	report.Row("Run", fmt.Sprintf("%d pods %s, %d image(s), %s", total, nodeText, len(result.Images), util.FormatSeconds(result.Elapsed)))
 	if len(result.Images) == 1 {
 		report.Row("Target", result.Images[0])
@@ -137,26 +137,26 @@ func (s *stats) report() *util.Report {
 	report.Row("Failed", fmt.Sprintf("%d of %d (%s)", failed, total, util.FormatPercent(failed, total)))
 	report.Blank()
 
-	report.Cells("Pod Stages (ms)", util.TrendStats)
+	s.addNotedRow(report, "Pod Stages (ms)", util.TrendStats, "")
 	if schedules := pods.ScheduleCosts(); len(schedules) > 0 {
-		s.addLatencyRow(report, "  1. schedule", schedules, "kube-scheduler bind")
+		s.addLatencyRow(report, "  1. schedule", schedules, "assign pod to node")
 	}
 	if setups := pods.PodSetupCosts(); len(setups) > 0 {
 		s.addLatencyRow(report, "  2. pod setup", setups, "pause, CNI, volumes")
 	}
 	if pulls := pods.PullCosts(); len(pulls) > 0 {
 		s.addLatencyRow(report, "  3. pull queue", pods.PullWaitCosts(), "kubelet pull queue")
-		s.addLatencyRow(report, "  4. image pull", pulls, "token/manifest/bootstrap")
+		s.addLatencyRow(report, "  4. image pull", pulls, "token, manifest, bootstrap")
 	}
 	if starts := pods.ContainerStartCosts(); len(starts) > 0 {
-		s.addLatencyRow(report, "  5. container start", starts, "nydus mount, shim, runc")
+		s.addLatencyRow(report, "  5. container start", starts, "FUSE, overlayfs, runc")
 	}
 	if readiness := pods.ReadinessCosts(); len(readiness) > 0 {
-		s.addLatencyRow(report, "  6. readiness", readiness, "app init, readinessProbe")
+		s.addLatencyRow(report, "  6. readiness", readiness, "app ready, HTTP probe")
 	}
 	report.Blank()
 
-	report.Cells("Pod Startup (ms)", util.TrendStats)
+	s.addNotedRow(report, "Pod Startup (ms)", util.TrendStats, "")
 	if starts := pods.StartCosts(); len(starts) > 0 {
 		s.addLatencyRow(report, "  container started", starts, "stages 1-5")
 	}
@@ -164,12 +164,12 @@ func (s *stats) report() *util.Report {
 	report.Blank()
 
 	if result.Containerd.Enabled {
-		report.Cells("Containerd (ms)", otelStats)
-		s.addOTelRow(report, "  token fetch", &result.Containerd.Auth)
-		s.addOTelRow(report, "  manifest head", &result.Containerd.ManifestResolve)
-		s.addOTelRow(report, "  manifest get", &result.Containerd.ManifestFetch)
-		s.addOTelRow(report, "  config", &result.Containerd.Config)
-		s.addOTelRow(report, "  bootstrap", &result.Containerd.BootstrapHTTP)
+		s.addNotedRow(report, "Containerd (ms)", otelStats, "")
+		s.addOTelRow(report, "  1. token fetch", &result.Containerd.Auth)
+		s.addOTelRow(report, "  2. manifest head", &result.Containerd.ManifestResolve)
+		s.addOTelRow(report, "  3. manifest get", &result.Containerd.ManifestFetch)
+		s.addOTelRow(report, "  4. config get", &result.Containerd.Config)
+		s.addOTelRow(report, "  5. bootstrap get", &result.Containerd.BootstrapHTTP)
 	} else {
 		report.Row("Containerd", "OTel tracing disabled or unavailable")
 	}
@@ -190,9 +190,14 @@ func (s *stats) report() *util.Report {
 
 // addLatencyRow appends one latency percentile row with a trailing parenthesized action summary.
 func (s *stats) addLatencyRow(report *util.Report, label string, sorted []time.Duration, note string) {
+	s.addNotedRow(report, label, util.Latencies(sorted), note)
+}
+
+// addNotedRow appends one table row of right-aligned cells with an optional trailing parenthesized note.
+func (s *stats) addNotedRow(report *util.Report, label string, cells []string, note string) {
 	var line strings.Builder
-	for _, cell := range util.Latencies(sorted) {
-		fmt.Fprintf(&line, " %9s", cell)
+	for _, cell := range cells {
+		fmt.Fprintf(&line, " %8s", cell)
 	}
 	if note != "" {
 		fmt.Fprintf(&line, "  (%s)", note)
@@ -205,7 +210,7 @@ func (s *stats) addOTelRow(report *util.Report, label string, samples *util.Phas
 	cells := make([]string, 0, len(otelStats))
 	cells = append(cells, fmt.Sprintf("%d", samples.Total), util.FormatPercent(samples.Succeeded, samples.Total))
 	cells = append(cells, util.Latencies(samples.SortedCosts())...)
-	report.Cells(label, cells)
+	s.addNotedRow(report, label, cells, "")
 }
 
 // addMetrics appends the Nydus Prometheus histogram and summary rows to report.
@@ -221,19 +226,21 @@ func (s *stats) addMetrics(report *util.Report) {
 	snapCommit := ready.SnapshotOps[nydus.SnapshotOpCommit]
 	snapMounts := ready.SnapshotOps[nydus.SnapshotOpMounts]
 
-	report.Cells("Nydus (ms)", histogramStats)
-	s.addHistogramRow(report, "  bootstrap pull", &ready.BootstrapPull)
-	s.addHistogramRow(report, "  daemon start", &ready.DaemonStart)
-	s.addHistogramRow(report, "  snapshot prepare", &snapPrepare)
-	s.addHistogramRow(report, "  snapshot commit", &snapCommit)
-	s.addHistogramRow(report, "  snapshot mounts", &snapMounts)
-	s.addHistogramRow(report, "  token fetch", &ready.BackendFetchToken)
-	s.addHistogramRow(report, "  io backend read", &ready.BackendOndemand.Op)
-	s.addHistogramRow(report, "  io fuse read", &ready.FSOpRead)
-	s.addHistogramRow(report, "  io fuse all", &ready.FSOpAll)
-	s.addHistogramRow(report, "  prefetch ready", &ready.BackendPrefetch.Op)
+	s.addNotedRow(report, "Nydus (ms)", histogramStats, "")
+	s.addHistogramRow(report, "  1. snapshot prepare", &snapPrepare, "create snapshot directory")
+	s.addHistogramRow(report, "  2. snapshot commit", &snapCommit, "commit image layer")
+	s.addHistogramRow(report, "  3. daemon start", &ready.DaemonStart, "nydusd + FUSE mount")
+	s.addHistogramRow(report, "  4. snapshot mounts", &snapMounts, "FUSE mountpoint")
+	s.addHistogramRow(report, "  5. token fetch", &ready.BackendFetchToken, "registry bearer token")
+	s.addHistogramRow(report, "  6. io backend read", &ready.BackendOndemand.Op, "on-demand chunk read")
+	s.addHistogramRow(report, "  7. io fuse read", &ready.FSOpRead, "FUSE file data reads")
+	s.addHistogramRow(report, "  8. io fuse operations", &ready.FSOpAll, "FUSE read + metadata")
+	report.Blank()
+
+	s.addNotedRow(report, "Nydus Prefetch (ms)", histogramStats, "")
+	s.addHistogramRow(report, "  startup", &ready.BackendPrefetch.Op, "until all pods ready")
 	if result.PrefetchMetrics != nil {
-		s.addHistogramRow(report, "  prefetch end", &end.BackendPrefetch.Op)
+		s.addHistogramRow(report, "  total", &end.BackendPrefetch.Op, "until prefetch done")
 	}
 	report.Blank()
 
@@ -246,7 +253,7 @@ func (s *stats) addMetrics(report *util.Report) {
 		prefetchRow = fmt.Sprintf("%s, waited %s", prefetchRow, util.FormatSeconds(result.PrefetchWaited))
 	}
 	report.Row("Prefetch Tasks", prefetchRow)
-	report.Row("Backend I/O", fmt.Sprintf("%s ondemand (%s), %s prefetch (%s)",
+	report.Row("Backend I/O", fmt.Sprintf("%s on-demand (%s), %s prefetch (%s)",
 		humanize.IBytes(end.BackendOndemand.Bytes),
 		end.BackendOndemand.FormatSources(),
 		humanize.IBytes(end.BackendPrefetch.Bytes),
@@ -269,8 +276,8 @@ func (s *stats) addMetrics(report *util.Report) {
 	report.Row("Metrics", fmt.Sprintf("%d of %d nodes read", result.Sampled, len(result.Nodes)))
 }
 
-// addHistogramRow appends one Prometheus histogram row to report.
-func (s *stats) addHistogramRow(report *util.Report, label string, op *nydus.OpMetrics) {
+// addHistogramRow appends one Prometheus histogram row with a trailing parenthesized action summary.
+func (s *stats) addHistogramRow(report *util.Report, label string, op *nydus.OpMetrics, note string) {
 	h := &op.Duration
 	cells := []string{
 		fmt.Sprintf("%d", op.Counts.Total),
@@ -281,5 +288,5 @@ func (s *stats) addHistogramRow(report *util.Report, label string, op *nydus.OpM
 		fmt.Sprintf("%.2f", h.Quantile(0.95)),
 		fmt.Sprintf("%.2f", h.Quantile(0.99)),
 	}
-	report.Cells(label, cells)
+	s.addNotedRow(report, label, cells, note)
 }
