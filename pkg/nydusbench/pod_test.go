@@ -111,7 +111,7 @@ func TestPodSample_Update(t *testing.T) {
 						var p util.Pod
 						p.Metadata.Name = podName
 						p.Metadata.UID = podUID
-						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodScheduled, Status: conditionStatusTrue}}
+						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodScheduled, Status: util.ConditionTrue}}
 						return p
 					}(),
 				},
@@ -121,7 +121,7 @@ func TestPodSample_Update(t *testing.T) {
 						var p util.Pod
 						p.Metadata.Name = podName
 						p.Metadata.UID = podUID
-						p.Status.Phase = podPhaseRunning
+						p.Status.Phase = util.PodRunning
 						p.Status.ContainerStatuses = []util.ContainerStatus{{Name: "app"}}
 						p.Status.ContainerStatuses[0].State.Running = &struct {
 							StartedAt time.Time `json:"startedAt"`
@@ -135,8 +135,8 @@ func TestPodSample_Update(t *testing.T) {
 						var p util.Pod
 						p.Metadata.Name = podName
 						p.Metadata.UID = podUID
-						p.Status.Phase = podPhaseRunning
-						p.Status.Conditions = []util.PodCondition{{Type: conditionTypeReady, Status: conditionStatusTrue}}
+						p.Status.Phase = util.PodRunning
+						p.Status.Conditions = []util.PodCondition{{Type: util.ConditionReady, Status: util.ConditionTrue}}
 						return p
 					}(),
 				},
@@ -157,8 +157,8 @@ func TestPodSample_Update(t *testing.T) {
 					pod: func() util.Pod {
 						var p util.Pod
 						p.Metadata.Name = podName
-						p.Status.Phase = podPhaseRunning
-						p.Status.Conditions = []util.PodCondition{{Type: conditionTypeReady, Status: conditionStatusTrue}}
+						p.Status.Phase = util.PodRunning
+						p.Status.Conditions = []util.PodCondition{{Type: util.ConditionReady, Status: util.ConditionTrue}}
 						return p
 					}(),
 				},

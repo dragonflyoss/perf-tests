@@ -65,7 +65,7 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		return errors.New("cleanup with --clean-containerd-images requires --workload-path")
 	}
 
-	nodes, err := b.resolveNodes(ctx)
+	nodes, err := util.ListReadyNodes(ctx, b.config.NodeSelector)
 	if err != nil {
 		return err
 	}

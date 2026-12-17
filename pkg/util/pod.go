@@ -20,7 +20,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -33,6 +35,9 @@ const (
 
 	// deleteTimeout is the timeout for deleting pods.
 	deleteTimeout = 2 * time.Minute
+
+	// PodRunning is the phase of a pod whose containers have started.
+	PodRunning = "Running"
 
 	// PodSucceeded is the phase of a pod whose containers exited successfully.
 	PodSucceeded = "Succeeded"
@@ -170,4 +175,63 @@ func WaitForPods(ctx context.Context, namespace string, label string, expected i
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// PodWatchEvent pairs a Pod object from `kubectl get pods -w` with the local receive time.
+type PodWatchEvent struct {
+	// Pod is the decoded Pod object.
+	Pod Pod
+
+	// RecvTime is the local timestamp when the watch event arrived.
+	RecvTime time.Time
+}
+
+// WatchPods streams `kubectl get pods -w -o json` and emits each Pod object with its receive timestamp.
+func WatchPods(ctx context.Context, namespace string, label string) (<-chan PodWatchEvent, <-chan error) {
+	eventCh := make(chan PodWatchEvent, 128)
+	errCh := make(chan error, 1)
+
+	cmd := KubeCtlCommand(ctx, "get", "pods", "-n", namespace, "-l", label, "-w", "-o", "json")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		close(eventCh)
+		errCh <- err
+		close(errCh)
+		return eventCh, errCh
+	}
+
+	if err := cmd.Start(); err != nil {
+		close(eventCh)
+		errCh <- err
+		close(errCh)
+		return eventCh, errCh
+	}
+
+	go func() {
+		defer close(eventCh)
+		defer close(errCh)
+		defer func() {
+			// Reap the kubectl watch process; non-zero exit is expected when ctx is canceled.
+			_ = cmd.Wait()
+		}()
+
+		dec := json.NewDecoder(stdout)
+		for {
+			var p Pod
+			if err := dec.Decode(&p); err != nil {
+				if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+					errCh <- err
+				}
+				return
+			}
+
+			select {
+			case eventCh <- PodWatchEvent{Pod: p, RecvTime: time.Now()}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return eventCh, errCh
 }

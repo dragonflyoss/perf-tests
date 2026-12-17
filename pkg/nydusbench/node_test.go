@@ -18,60 +18,11 @@ package nydusbench
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dragonflyoss/perf-tests/pkg/config"
 )
-
-func TestNydusBench_SelectReadyNodes(t *testing.T) {
-	makeNode := func(name string, ready bool) node {
-		var n node
-		n.Metadata.Name = name
-		status := "False"
-		if ready {
-			status = conditionStatusTrue
-		}
-		n.Status.Conditions = []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
-		}{{Type: conditionTypeReady, Status: status}}
-		return n
-	}
-
-	all := []node{makeNode("worker-3", true), makeNode("worker-2", false), makeNode("worker-1", true), makeNode("worker-4", true)}
-
-	tests := []struct {
-		name    string
-		nodes   []node
-		want    []string
-		wantErr bool
-	}{
-		{name: "filters not-ready and sorts by name", nodes: all, want: []string{"worker-1", "worker-3", "worker-4"}},
-		{name: "single ready node", nodes: []node{makeNode("worker-1", true)}, want: []string{"worker-1"}},
-		{name: "no ready nodes errors", nodes: []node{makeNode("worker-2", false)}, wantErr: true},
-	}
-
-	bench := &nydusBench{config: &config.NydusBenchConfig{NodeSelector: "d7y.io/nydus-snapshotter=true"}}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := bench.selectReadyNodes(tc.nodes)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("selectReadyNodes() = %v, want error", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("selectReadyNodes() error = %v", err)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("selectReadyNodes() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 func TestNodeAgent_ParseConfigDigest(t *testing.T) {
 	tests := []struct {

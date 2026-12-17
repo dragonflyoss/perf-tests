@@ -18,10 +18,8 @@ package nydusbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -179,7 +177,7 @@ func (s *PodSample) applyEvents(events []util.Event) {
 // isPodScheduled reports whether p has condition PodScheduled=True.
 func (s *PodSample) isPodScheduled(p util.Pod) bool {
 	for _, c := range p.Status.Conditions {
-		if c.Type == conditionTypePodScheduled && c.Status == conditionStatusTrue {
+		if c.Type == conditionTypePodScheduled && c.Status == util.ConditionTrue {
 			return true
 		}
 	}
@@ -201,7 +199,7 @@ func (s *PodSample) isContainerRunning(p util.Pod) bool {
 // isPodReady reports whether p has condition Ready=True.
 func (s *PodSample) isPodReady(p util.Pod) bool {
 	for _, c := range p.Status.Conditions {
-		if c.Type == conditionTypeReady && c.Status == conditionStatusTrue {
+		if c.Type == util.ConditionReady && c.Status == util.ConditionTrue {
 			return true
 		}
 	}
@@ -332,15 +330,6 @@ func (ps PodSamples) ReadyCosts() []time.Duration {
 	})
 }
 
-// watchEvent pairs a Pod object from `kubectl get pods -w` with the local receive time.
-type watchEvent struct {
-	// pod is the decoded Pod object.
-	pod util.Pod
-
-	// recvTime is the local timestamp when the watch event arrived.
-	recvTime time.Time
-}
-
 // runPods starts a pod watch, creates all bound pods in one batch,
 // records sub-second start/ready timestamps from the watch stream, and enriches pull
 // timings from kubelet Pulled events.
@@ -362,7 +351,7 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
 
-	eventCh, errCh := b.watchPods(watchCtx, label)
+	eventCh, errCh := util.WatchPods(watchCtx, b.config.Namespace, label)
 
 	createStart := time.Now()
 	if err := util.CreatePods(ctx, manifests); err != nil {
@@ -388,8 +377,8 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 				continue
 			}
 
-			if s, exists := pending[ev.pod.Metadata.Name]; exists && s.update(ev.pod, createStart, ev.recvTime) {
-				delete(pending, ev.pod.Metadata.Name)
+			if s, exists := pending[ev.Pod.Metadata.Name]; exists && s.update(ev.Pod, createStart, ev.RecvTime) {
+				delete(pending, ev.Pod.Metadata.Name)
 			}
 		case err, ok := <-errCh:
 			if ok && err != nil && ctx.Err() == nil {
@@ -428,54 +417,4 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 	}
 
 	return samples, nil
-}
-
-// watchPods streams `kubectl get pods -w -o json` and emits each Pod object with its receive timestamp.
-func (b *nydusBench) watchPods(ctx context.Context, label string) (<-chan watchEvent, <-chan error) {
-	eventCh := make(chan watchEvent, 128)
-	errCh := make(chan error, 1)
-
-	cmd := util.KubeCtlCommand(ctx, "get", "pods", "-n", b.config.Namespace, "-l", label, "-w", "-o", "json")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		close(eventCh)
-		errCh <- err
-		close(errCh)
-		return eventCh, errCh
-	}
-
-	if err := cmd.Start(); err != nil {
-		close(eventCh)
-		errCh <- err
-		close(errCh)
-		return eventCh, errCh
-	}
-
-	go func() {
-		defer close(eventCh)
-		defer close(errCh)
-		defer func() {
-			// Reap the kubectl watch process; non-zero exit is expected when watchCtx is canceled.
-			_ = cmd.Wait()
-		}()
-
-		dec := json.NewDecoder(stdout)
-		for {
-			var p util.Pod
-			if err := dec.Decode(&p); err != nil {
-				if !errors.Is(err, io.EOF) && ctx.Err() == nil {
-					errCh <- err
-				}
-				return
-			}
-
-			select {
-			case eventCh <- watchEvent{pod: p, recvTime: time.Now()}:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	return eventCh, errCh
 }

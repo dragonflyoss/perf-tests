@@ -67,7 +67,7 @@ func (b *nydusBench) Run(ctx context.Context) error {
 		return err
 	}
 
-	nodes, err := b.resolveNodes(ctx)
+	nodes, err := util.ListReadyNodes(ctx, b.config.NodeSelector)
 	if err != nil {
 		return err
 	}

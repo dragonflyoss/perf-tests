@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,88 +30,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	// agentComponent is the component label of the node agent pods.
-	agentComponent = "nydus-bench-agent"
-
-	// podPhaseRunning is the phase of a pod whose containers have started.
-	podPhaseRunning = "Running"
-
-	// conditionTypeReady is the Kubernetes Ready condition type for Nodes and Pods.
-	conditionTypeReady = "Ready"
-
-	// conditionStatusTrue is the Kubernetes True condition status.
-	conditionStatusTrue = "True"
-)
-
-// node is the subset of a Kubernetes Node read by node selection.
-type node struct {
-	// Metadata holds the Kubernetes object name.
-	Metadata struct {
-		Name string `json:"name"`
-	} `json:"metadata"`
-
-	// Status holds the node readiness conditions.
-	Status struct {
-		Conditions []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
-		} `json:"conditions"`
-	} `json:"status"`
-}
-
-// isReady reports whether the node has condition Ready=True.
-func (n *node) isReady() bool {
-	for _, c := range n.Status.Conditions {
-		if c.Type == conditionTypeReady && c.Status == conditionStatusTrue {
-			return true
-		}
-	}
-
-	return false
-}
-
-// resolveNodes returns all sorted Ready nodes matching the configured node selector.
-func (b *nydusBench) resolveNodes(ctx context.Context) ([]string, error) {
-	args := []string{"get", "nodes", "-o", "json"}
-	if b.config.NodeSelector != "" {
-		args = append(args, "-l", b.config.NodeSelector)
-	}
-
-	output, err := util.KubeCtlCommand(ctx, args...).Output()
-	if err != nil {
-		return nil, fmt.Errorf("list nodes (selector=%q): %w \nmessage: %s", b.config.NodeSelector, err, util.Stderr(err))
-	}
-
-	var list struct {
-		Items []node `json:"items"`
-	}
-	if err := json.Unmarshal(output, &list); err != nil {
-		return nil, fmt.Errorf("parse nodes json: %w", err)
-	}
-
-	return b.selectReadyNodes(list.Items)
-}
-
-// selectReadyNodes filters Ready nodes and sorts them by name.
-func (b *nydusBench) selectReadyNodes(nodes []node) ([]string, error) {
-	ready := make([]string, 0, len(nodes))
-	for i := range nodes {
-		if !nodes[i].isReady() {
-			logrus.Warnf("node %s is not ready, skipping", nodes[i].Metadata.Name)
-			continue
-		}
-
-		ready = append(ready, nodes[i].Metadata.Name)
-	}
-	slices.Sort(ready)
-
-	if len(ready) == 0 {
-		return nil, fmt.Errorf("no ready node found for selector %q", b.config.NodeSelector)
-	}
-
-	return ready, nil
-}
+// agentComponent is the component label of the node agent pods.
+const agentComponent = "nydus-bench-agent"
 
 // agentSelector returns the label selector for all node agent pods in runID.
 func (b *nydusBench) agentSelector(runID string) string {
@@ -139,7 +58,7 @@ func (b *nydusBench) startNodeAgents(ctx context.Context, nodeNames []string, ru
 	}
 
 	pods, err := util.WaitForPods(ctx, b.config.Namespace, b.agentSelector(runID), len(nodeNames), func(p util.Pod) bool {
-		return p.Status.Phase == podPhaseRunning || p.Status.Phase == util.PodFailed
+		return p.Status.Phase == util.PodRunning || p.Status.Phase == util.PodFailed
 	})
 	if err != nil {
 		b.stopNodeAgents(context.WithoutCancel(ctx), runID)
