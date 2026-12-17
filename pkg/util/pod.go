@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -34,7 +35,16 @@ const (
 	pollInterval = 2 * time.Second
 
 	// deleteTimeout is the timeout for deleting pods.
-	deleteTimeout = 2 * time.Minute
+	deleteTimeout = 5 * time.Minute
+
+	// createBatchSize is the minimum pods per worker before spawning parallel kubectl create calls.
+	createBatchSize = 10
+
+	// createMaxWorkers caps concurrent kubectl create subprocesses when launching large pod batches.
+	createMaxWorkers = 32
+
+	// watchEventBuffer sizes the pod watch channel so 500-pod bursts never stall JSON decoding.
+	watchEventBuffer = 4096
 
 	// PodRunning is the phase of a pod whose containers have started.
 	PodRunning = "Running"
@@ -107,8 +117,42 @@ func ListPods(ctx context.Context, namespace string, label string) ([]Pod, error
 	return list.Items, nil
 }
 
-// CreatePods creates the pods in one kubectl call, so they start at the same time.
+// CreatePods creates the pods using balanced concurrent kubectl calls for large batches.
 func CreatePods(ctx context.Context, pods []any) error {
+	batches := splitPodBatches(pods, createBatchSize, createMaxWorkers)
+	if len(batches) == 0 {
+		return nil
+	}
+	if len(batches) == 1 {
+		return createPodBatch(ctx, batches[0])
+	}
+
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errs := make([]error, len(batches))
+	var wg sync.WaitGroup
+	for i, batch := range batches {
+		wg.Go(func() {
+			if err := createPodBatch(batchCtx, batch); err != nil {
+				errs[i] = err
+				cancel()
+			}
+		})
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// createPodBatch submits one pod List manifest via kubectl create -f -.
+func createPodBatch(ctx context.Context, pods []any) error {
 	manifest, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": pods})
 	if err != nil {
 		return err
@@ -123,6 +167,33 @@ func CreatePods(ctx context.Context, pods []any) error {
 
 	logrus.Debugf("kubectl create output: %s", string(output))
 	return nil
+}
+
+// splitPodBatches divides pods into balanced non-empty batches capped at maxWorkers.
+func splitPodBatches(pods []any, minBatchSize, maxWorkers int) [][]any {
+	if len(pods) == 0 {
+		return nil
+	}
+
+	workers := min(maxWorkers, max((len(pods)+minBatchSize-1)/minBatchSize, 1))
+	if workers <= 1 {
+		return [][]any{pods}
+	}
+
+	batches := make([][]any, 0, workers)
+	base := len(pods) / workers
+	extra := len(pods) % workers
+	offset := 0
+	for i := range workers {
+		size := base
+		if i < extra {
+			size++
+		}
+		batches = append(batches, pods[offset:offset+size])
+		offset += size
+	}
+
+	return batches
 }
 
 // DeletePods deletes the pods matching the label and waits until they are gone.
@@ -188,7 +259,7 @@ type PodWatchEvent struct {
 
 // WatchPods streams `kubectl get pods -w -o json` and emits each Pod object with its receive timestamp.
 func WatchPods(ctx context.Context, namespace string, label string) (<-chan PodWatchEvent, <-chan error) {
-	eventCh := make(chan PodWatchEvent, 128)
+	eventCh := make(chan PodWatchEvent, watchEventBuffer)
 	errCh := make(chan error, 1)
 
 	cmd := KubeCtlCommand(ctx, "get", "pods", "-n", namespace, "-l", label, "-w", "-o", "json")

@@ -74,6 +74,9 @@ type PodSample struct {
 	// Image is the container image reference.
 	Image string
 
+	// CreatedAt is the local timestamp when this Pod was first observed via watch (or batch create fallback).
+	CreatedAt time.Time
+
 	// HasSchedule is true when kube-scheduler bound the Pod (PodScheduled=True).
 	HasSchedule bool
 
@@ -123,29 +126,37 @@ func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
 		s.UID = p.Metadata.UID
 	}
 
+	if s.CreatedAt.IsZero() {
+		if !s.isPodScheduled(p) && !s.isPodReadyToStartContainers(p) && !s.isContainerRunning(p) && !s.isPodReady(p) {
+			s.CreatedAt = recvTime
+		} else {
+			s.CreatedAt = createStart
+		}
+	}
+
 	if !s.HasSchedule && s.isPodScheduled(p) {
 		s.HasSchedule = true
-		s.ScheduleCost = max(recvTime.Sub(createStart), 0)
+		s.ScheduleCost = max(recvTime.Sub(s.CreatedAt), 0)
 	}
 
 	if !s.HasPodSetup && s.isPodReadyToStartContainers(p) {
 		s.HasPodSetup = true
-		s.PodSetupCost = max(recvTime.Sub(createStart)-s.ScheduleCost, 0)
+		s.PodSetupCost = max(recvTime.Sub(s.CreatedAt)-s.ScheduleCost, 0)
 	}
 
 	if !s.HasStart && s.isContainerRunning(p) {
 		s.HasStart = true
-		s.StartCost = max(recvTime.Sub(createStart), 0)
+		s.StartCost = max(recvTime.Sub(s.CreatedAt), 0)
 		s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost, 0)
 	}
 
 	if s.isPodReady(p) {
 		if !s.HasStart {
 			s.HasStart = true
-			s.StartCost = max(recvTime.Sub(createStart), 0)
+			s.StartCost = max(recvTime.Sub(s.CreatedAt), 0)
 			s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost, 0)
 		}
-		s.ReadyCost = max(recvTime.Sub(createStart), 0)
+		s.ReadyCost = max(recvTime.Sub(s.CreatedAt), 0)
 		s.ReadinessCost = max(s.ReadyCost-s.StartCost, 0)
 		logrus.Debugf("pod %s ready on %s in %s", s.Name, s.Node, s.ReadyCost.Round(time.Millisecond))
 		return true
@@ -406,9 +417,10 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 	eventCh, errCh := util.WatchPods(watchCtx, b.config.Namespace, label)
 
 	createStart := time.Now()
-	if err := util.CreatePods(ctx, manifests); err != nil {
-		return nil, err
-	}
+	createErrCh := make(chan error, 1)
+	go func() {
+		createErrCh <- util.CreatePods(watchCtx, manifests)
+	}()
 
 	// Poll fallback catches any state transitions missed if the watch stream reconnects.
 	pollTicker := time.NewTicker(podPollInterval)
@@ -422,6 +434,11 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 			}
 
 			return samples, nil
+		case err := <-createErrCh:
+			createErrCh = nil
+			if err != nil {
+				return nil, err
+			}
 		case ev, ok := <-eventCh:
 			if !ok {
 				// Watch exited unexpectedly; rely on periodic list fallback.
@@ -450,6 +467,12 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 					delete(pending, p.Metadata.Name)
 				}
 			}
+		}
+	}
+
+	if createErrCh != nil {
+		if err := <-createErrCh; err != nil {
+			return nil, err
 		}
 	}
 

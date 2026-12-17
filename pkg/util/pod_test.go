@@ -38,3 +38,72 @@ func TestDecodePod(t *testing.T) {
 		t.Fatalf("unexpected container statuses: %+v", p.Status.ContainerStatuses)
 	}
 }
+
+func TestSplitPodBatches(t *testing.T) {
+	tests := []struct {
+		name         string
+		count        int
+		minBatchSize int
+		maxWorkers   int
+		wantBatches  int
+	}{
+		{
+			name:         "empty slice returns nil",
+			count:        0,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  0,
+		},
+		{
+			name:         "small batch stays single worker",
+			count:        8,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  1,
+		},
+		{
+			name:         "fifty pods split into five balanced batches",
+			count:        50,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  5,
+		},
+		{
+			name:         "five hundred pods cap at max workers",
+			count:        500,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  32,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pods := make([]any, tc.count)
+			for i := range pods {
+				pods[i] = i
+			}
+
+			got := splitPodBatches(pods, tc.minBatchSize, tc.maxWorkers)
+			if len(got) != tc.wantBatches {
+				t.Fatalf("len(splitPodBatches()) = %d, want %d", len(got), tc.wantBatches)
+			}
+
+			seen := 0
+			for i, b := range got {
+				if len(b) == 0 {
+					t.Fatalf("batch %d is empty", i)
+				}
+				for _, v := range b {
+					if v.(int) != seen {
+						t.Fatalf("batch %d element = %v, want %d", i, v, seen)
+					}
+					seen++
+				}
+			}
+			if seen != tc.count {
+				t.Fatalf("total elements = %d, want %d", seen, tc.count)
+			}
+		})
+	}
+}

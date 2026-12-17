@@ -32,11 +32,13 @@ import (
 )
 
 const (
-	// cacheEvictRetries bounds retries when an exiting nydusd briefly holds .gc.lock after pod deletion.
-	cacheEvictRetries = 10
+	// cacheEvictRetries bounds retries while waiting for nydus-snapshotter's daemon
+	// reconciliation (triggered on snapshotter Cleanup or every 1 minute) to stop nydusd
+	// and release .gc.lock after benchmark pods and containers are removed.
+	cacheEvictRetries = 65
 
 	// cacheEvictRetryInterval is the delay between cache eviction retries when blobs are still locked.
-	cacheEvictRetryInterval = 500 * time.Millisecond
+	cacheEvictRetryInterval = time.Second
 )
 
 // CleanupSummary reports aggregated cleanup actions performed across target nodes.
@@ -111,23 +113,43 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		}
 	}
 
+	var (
+		dfWg     sync.WaitGroup
+		peerErr  error
+		seedErr  error
+		peerDone bool
+		seedDone bool
+	)
 	if b.config.CleanDragonflyPeer {
-		peer := util.Workload{Label: b.config.PeerLabel, ConfigMap: b.config.PeerConfigMap}
-		if err := util.CleanupPeerWorkload(ctx, b.config.DragonflyNamespace, peer); err != nil {
-			return err
-		}
-
-		summary.DragonflyPeerCleaned = true
+		dfWg.Go(func() {
+			peer := util.Workload{Label: b.config.PeerLabel, ConfigMap: b.config.PeerConfigMap}
+			if err := util.CleanupPeerWorkload(ctx, b.config.DragonflyNamespace, peer); err != nil {
+				peerErr = err
+				return
+			}
+			peerDone = true
+		})
 	}
-
 	if b.config.CleanDragonflySeedPeer {
-		seed := util.Workload{Label: b.config.SeedPeerLabel, ConfigMap: b.config.SeedPeerConfigMap}
-		if err := util.CleanupSeedWorkload(ctx, b.config.DragonflyNamespace, seed); err != nil {
-			return err
-		}
-
-		summary.DragonflySeedPeerCleaned = true
+		dfWg.Go(func() {
+			seed := util.Workload{Label: b.config.SeedPeerLabel, ConfigMap: b.config.SeedPeerConfigMap}
+			if err := util.CleanupSeedWorkload(ctx, b.config.DragonflyNamespace, seed); err != nil {
+				seedErr = err
+				return
+			}
+			seedDone = true
+		})
 	}
+	dfWg.Wait()
+
+	if peerErr != nil {
+		return peerErr
+	}
+	if seedErr != nil {
+		return seedErr
+	}
+	summary.DragonflyPeerCleaned = peerDone
+	summary.DragonflySeedPeerCleaned = seedDone
 
 	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%s, %d skipped), page cache dropped=%v, dragonfly peer=%v, seed peer=%v\n",
 		len(nodes), summary.ImagesRemoved, summary.CacheEvicted.EvictedBlobs, humanize.IBytes(summary.CacheEvicted.EvictedBytes),
@@ -165,6 +187,12 @@ func (b *nydusBench) cleanupNodes(ctx context.Context, agents []*nodeAgent, imag
 func (a *nodeAgent) cleanup(ctx context.Context, images []string) (CleanupSummary, error) {
 	var summary CleanupSummary
 
+	if a.config.CleanContainerdImages || a.config.CleanCache {
+		if err := a.removeBenchmarkSandboxes(ctx); err != nil {
+			return summary, err
+		}
+	}
+
 	if a.config.CleanContainerdImages && len(images) > 0 {
 		removed, err := a.removeImages(ctx, images)
 		if err != nil {
@@ -192,6 +220,18 @@ func (a *nodeAgent) cleanup(ctx context.Context, images []string) (CleanupSummar
 	}
 
 	return summary, nil
+}
+
+// removeBenchmarkSandboxes removes any stopped CRI pod sandboxes and containers left
+// behind by deleted benchmark pods so their active Nydus snapshots are released before
+// image removal and blob cache eviction.
+func (a *nodeAgent) removeBenchmarkSandboxes(ctx context.Context) error {
+	script := `i=0; for id in $(crictl pods --label "$1" -q); do (crictl rmp -f "$id" >/dev/null 2>&1 || true) & i=$((i + 1)); [ $((i % 16)) -eq 0 ] && wait; done; wait`
+	if _, err := a.exec(ctx, "sh", "-c", script, "_", podLabelSelector); err != nil {
+		return fmt.Errorf("remove benchmark sandboxes on %s: %w \nmessage: %s", a.nodeName, err, util.Stderr(err))
+	}
+
+	return nil
 }
 
 // removeImages deletes each target image from containerd on this node via crictl rmi.
@@ -236,6 +276,10 @@ func (a *nodeAgent) evictCache(ctx context.Context) (nydus.CacheEvictSummary, er
 		total.SkippedBlobs = pass.SkippedBlobs
 		if pass.SkippedBlobs == 0 || attempt == cacheEvictRetries-1 {
 			break
+		}
+
+		if attempt == 0 {
+			fmt.Printf("Waiting for nydusd to release %d locked cache blob(s) on %s ...\n", pass.SkippedBlobs, a.nodeName)
 		}
 
 		select {

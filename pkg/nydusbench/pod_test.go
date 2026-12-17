@@ -172,6 +172,74 @@ func TestPodSample_Update(t *testing.T) {
 			wantReady:     1200 * time.Millisecond,
 		},
 		{
+			name: "added watch event anchors per pod baseline",
+			updates: []struct {
+				at  time.Duration
+				pod util.Pod
+			}{
+				{
+					at: 2000 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						return p
+					}(),
+				},
+				{
+					at: 2050 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodScheduled, Status: util.ConditionTrue}}
+						return p
+					}(),
+				},
+				{
+					at: 2150 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						p.Status.Conditions = []util.PodCondition{{Type: conditionTypePodReadyToStartContainers, Status: util.ConditionTrue}}
+						return p
+					}(),
+				},
+				{
+					at: 2500 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						p.Status.Phase = util.PodRunning
+						p.Status.ContainerStatuses = []util.ContainerStatus{{Name: "app"}}
+						p.Status.ContainerStatuses[0].State.Running = &struct {
+							StartedAt time.Time `json:"startedAt"`
+						}{StartedAt: t0.Add(2500 * time.Millisecond)}
+						return p
+					}(),
+				},
+				{
+					at: 2800 * time.Millisecond,
+					pod: func() util.Pod {
+						var p util.Pod
+						p.Metadata.Name = podName
+						p.Metadata.UID = podUID
+						p.Status.Phase = util.PodRunning
+						p.Status.Conditions = []util.PodCondition{{Type: util.ConditionReady, Status: util.ConditionTrue}}
+						return p
+					}(),
+				},
+			},
+			wantPending:   0,
+			wantSchedule:  50 * time.Millisecond,
+			wantPodSetup:  100 * time.Millisecond,
+			wantStart:     500 * time.Millisecond,
+			wantReadiness: 300 * time.Millisecond,
+			wantReady:     800 * time.Millisecond,
+		},
+		{
 			name: "ready without prior running event sets start cost",
 			updates: []struct {
 				at  time.Duration
