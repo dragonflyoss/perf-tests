@@ -24,10 +24,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -117,42 +117,51 @@ func ListPods(ctx context.Context, namespace string, label string) ([]Pod, error
 	return list.Items, nil
 }
 
-// CreatePods creates the pods using balanced concurrent kubectl calls for large batches.
-func CreatePods(ctx context.Context, pods []any) error {
-	batches := splitPodBatches(pods, createBatchSize, createMaxWorkers)
+// PodCreator creates Kubernetes Pods in balanced concurrent batches.
+type PodCreator interface {
+	// Create submits pods using balanced concurrent kubectl calls for large batches.
+	Create(context.Context, []any) error
+}
+
+// podCreator implements PodCreator.
+type podCreator struct {
+	// minBatchSize is the minimum pods per worker before spawning parallel kubectl create calls.
+	minBatchSize int
+
+	// maxWorkers caps concurrent kubectl create subprocesses when launching large pod batches.
+	maxWorkers int
+}
+
+// NewPodCreator creates a new PodCreator with default batch size and worker limits.
+func NewPodCreator() PodCreator {
+	return &podCreator{
+		minBatchSize: createBatchSize,
+		maxWorkers:   createMaxWorkers,
+	}
+}
+
+// Create submits pods using balanced concurrent kubectl calls for large batches.
+func (c *podCreator) Create(ctx context.Context, pods []any) error {
+	batches := c.splitBatches(pods)
 	if len(batches) == 0 {
 		return nil
 	}
 	if len(batches) == 1 {
-		return createPodBatch(ctx, batches[0])
+		return c.createBatch(ctx, batches[0])
 	}
 
-	batchCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	errs := make([]error, len(batches))
-	var wg sync.WaitGroup
-	for i, batch := range batches {
-		wg.Go(func() {
-			if err := createPodBatch(batchCtx, batch); err != nil {
-				errs[i] = err
-				cancel()
-			}
+	eg, egCtx := errgroup.WithContext(ctx)
+	for _, batch := range batches {
+		eg.Go(func() error {
+			return c.createBatch(egCtx, batch)
 		})
 	}
-	wg.Wait()
 
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return eg.Wait()
 }
 
-// createPodBatch submits one pod List manifest via kubectl create -f -.
-func createPodBatch(ctx context.Context, pods []any) error {
+// createBatch submits one pod List manifest via kubectl create -f -.
+func (c *podCreator) createBatch(ctx context.Context, pods []any) error {
 	manifest, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": pods})
 	if err != nil {
 		return err
@@ -169,13 +178,16 @@ func createPodBatch(ctx context.Context, pods []any) error {
 	return nil
 }
 
-// splitPodBatches divides pods into balanced non-empty batches capped at maxWorkers.
-func splitPodBatches(pods []any, minBatchSize, maxWorkers int) [][]any {
+// splitBatches divides pods into balanced non-empty batches capped at c.maxWorkers.
+func (c *podCreator) splitBatches(pods []any) [][]any {
 	if len(pods) == 0 {
 		return nil
 	}
+	if c.minBatchSize <= 0 || c.maxWorkers <= 1 {
+		return [][]any{pods}
+	}
 
-	workers := min(maxWorkers, max((len(pods)+minBatchSize-1)/minBatchSize, 1))
+	workers := min(c.maxWorkers, max((len(pods)+c.minBatchSize-1)/c.minBatchSize, 1))
 	if workers <= 1 {
 		return [][]any{pods}
 	}
@@ -194,6 +206,11 @@ func splitPodBatches(pods []any, minBatchSize, maxWorkers int) [][]any {
 	}
 
 	return batches
+}
+
+// CreatePods creates the pods using balanced concurrent kubectl calls for large batches.
+func CreatePods(ctx context.Context, pods []any) error {
+	return NewPodCreator().Create(ctx, pods)
 }
 
 // DeletePods deletes the pods matching the label and waits until they are gone.

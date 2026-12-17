@@ -17,6 +17,7 @@
 package util
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -39,7 +40,32 @@ func TestDecodePod(t *testing.T) {
 	}
 }
 
-func TestSplitPodBatches(t *testing.T) {
+func TestPodCreator_Create(t *testing.T) {
+	tests := []struct {
+		name string
+		pods []any
+	}{
+		{
+			name: "nil pods returns nil",
+			pods: nil,
+		},
+		{
+			name: "empty pods returns nil",
+			pods: []any{},
+		},
+	}
+
+	creator := NewPodCreator()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := creator.Create(context.Background(), tc.pods); err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestPodCreator_SplitBatches(t *testing.T) {
 	tests := []struct {
 		name         string
 		count        int
@@ -53,6 +79,13 @@ func TestSplitPodBatches(t *testing.T) {
 			minBatchSize: 10,
 			maxWorkers:   32,
 			wantBatches:  0,
+		},
+		{
+			name:         "zero limits fall back to single batch",
+			count:        25,
+			minBatchSize: 0,
+			maxWorkers:   0,
+			wantBatches:  1,
 		},
 		{
 			name:         "small batch stays single worker",
@@ -84,9 +117,10 @@ func TestSplitPodBatches(t *testing.T) {
 				pods[i] = i
 			}
 
-			got := splitPodBatches(pods, tc.minBatchSize, tc.maxWorkers)
+			creator := &podCreator{minBatchSize: tc.minBatchSize, maxWorkers: tc.maxWorkers}
+			got := creator.splitBatches(pods)
 			if len(got) != tc.wantBatches {
-				t.Fatalf("len(splitPodBatches()) = %d, want %d", len(got), tc.wantBatches)
+				t.Fatalf("len(splitBatches()) = %d, want %d", len(got), tc.wantBatches)
 			}
 
 			seen := 0

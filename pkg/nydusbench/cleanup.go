@@ -29,6 +29,7 @@ import (
 	"github.com/dragonflyoss/perf-tests/pkg/util"
 	humanize "github.com/dustin/go-humanize"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -113,49 +114,52 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		}
 	}
 
-	var (
-		dfWg     sync.WaitGroup
-		peerErr  error
-		seedErr  error
-		peerDone bool
-		seedDone bool
-	)
-	if b.config.CleanDragonflyPeer {
-		dfWg.Go(func() {
-			peer := util.Workload{Label: b.config.PeerLabel, ConfigMap: b.config.PeerConfigMap}
-			if err := util.CleanupPeerWorkload(ctx, b.config.DragonflyNamespace, peer); err != nil {
-				peerErr = err
-				return
-			}
-			peerDone = true
-		})
+	dfSummary, err := b.cleanupDragonfly(ctx)
+	if err != nil {
+		return err
 	}
-	if b.config.CleanDragonflySeedPeer {
-		dfWg.Go(func() {
-			seed := util.Workload{Label: b.config.SeedPeerLabel, ConfigMap: b.config.SeedPeerConfigMap}
-			if err := util.CleanupSeedWorkload(ctx, b.config.DragonflyNamespace, seed); err != nil {
-				seedErr = err
-				return
-			}
-			seedDone = true
-		})
-	}
-	dfWg.Wait()
-
-	if peerErr != nil {
-		return peerErr
-	}
-	if seedErr != nil {
-		return seedErr
-	}
-	summary.DragonflyPeerCleaned = peerDone
-	summary.DragonflySeedPeerCleaned = seedDone
+	summary.Add(dfSummary)
 
 	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%s, %d skipped), page cache dropped=%v, dragonfly peer=%v, seed peer=%v\n",
 		len(nodes), summary.ImagesRemoved, summary.CacheEvicted.EvictedBlobs, humanize.IBytes(summary.CacheEvicted.EvictedBytes),
 		summary.CacheEvicted.SkippedBlobs, summary.PageCacheDropped, summary.DragonflyPeerCleaned, summary.DragonflySeedPeerCleaned)
 
 	return nil
+}
+
+// cleanupDragonfly cleans the configured Dragonfly peer and seed peer caches concurrently.
+func (b *nydusBench) cleanupDragonfly(ctx context.Context) (CleanupSummary, error) {
+	var summary CleanupSummary
+	eg, egCtx := errgroup.WithContext(ctx)
+	if b.config.CleanDragonflyPeer {
+		eg.Go(func() error {
+			peer := util.Workload{Label: b.config.PeerLabel, ConfigMap: b.config.PeerConfigMap}
+			if err := util.CleanupPeerWorkload(egCtx, b.config.DragonflyNamespace, peer); err != nil {
+				return err
+			}
+
+			summary.DragonflyPeerCleaned = true
+			return nil
+		})
+	}
+
+	if b.config.CleanDragonflySeedPeer {
+		eg.Go(func() error {
+			seed := util.Workload{Label: b.config.SeedPeerLabel, ConfigMap: b.config.SeedPeerConfigMap}
+			if err := util.CleanupSeedWorkload(egCtx, b.config.DragonflyNamespace, seed); err != nil {
+				return err
+			}
+
+			summary.DragonflySeedPeerCleaned = true
+			return nil
+		})
+	}
+
+	if err := eg.Wait(); err != nil {
+		return summary, err
+	}
+
+	return summary, nil
 }
 
 // cleanupNodes cleans all target nodes concurrently.

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dragonflyoss/perf-tests/pkg/util"
@@ -80,7 +81,7 @@ type PodSample struct {
 	// HasSchedule is true when kube-scheduler bound the Pod (PodScheduled=True).
 	HasSchedule bool
 
-	// ScheduleCost is the elapsed time from batch create to PodScheduled=True.
+	// ScheduleCost is the elapsed time from pod creation to PodScheduled=True.
 	ScheduleCost time.Duration
 
 	// HasPodSetup is true when kubelet finished setting up the pod sandbox, network and volumes (PodReadyToStartContainers=True).
@@ -104,7 +105,7 @@ type PodSample struct {
 	// HasStart is true when the container reached the Running state.
 	HasStart bool
 
-	// StartCost is the elapsed time from batch create to container Running.
+	// StartCost is the elapsed time from pod creation to container Running.
 	StartCost time.Duration
 
 	// ContainerStartCost is the elapsed time from sandbox and image ready to container Running.
@@ -113,7 +114,7 @@ type PodSample struct {
 	// ReadinessCost is the elapsed time from container Running to PodReady=True.
 	ReadinessCost time.Duration
 
-	// ReadyCost is the elapsed time from batch create to PodReady=True.
+	// ReadyCost is the elapsed time from pod creation to PodReady=True.
 	ReadyCost time.Duration
 
 	// Err records why the Pod failed to become ready, nil on success.
@@ -126,13 +127,7 @@ func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
 		s.UID = p.Metadata.UID
 	}
 
-	if s.CreatedAt.IsZero() {
-		if !s.isPodScheduled(p) && !s.isPodReadyToStartContainers(p) && !s.isContainerRunning(p) && !s.isPodReady(p) {
-			s.CreatedAt = recvTime
-		} else {
-			s.CreatedAt = createStart
-		}
-	}
+	s.anchorCreatedAt(p, createStart, recvTime)
 
 	if !s.HasSchedule && s.isPodScheduled(p) {
 		s.HasSchedule = true
@@ -203,6 +198,21 @@ func (s *PodSample) applyEvents(events []util.Event) {
 	if s.HasStart {
 		s.ContainerStartCost = max(s.StartCost-s.ScheduleCost-s.PodSetupCost-s.PullWaitCost-s.PullCost, 0)
 	}
+}
+
+// anchorCreatedAt records s.CreatedAt from the first observed watch event before any
+// lifecycle transition, falling back to createStart when p already progressed.
+func (s *PodSample) anchorCreatedAt(p util.Pod, createStart, recvTime time.Time) {
+	if !s.CreatedAt.IsZero() {
+		return
+	}
+
+	if s.isPodScheduled(p) || s.isPodReadyToStartContainers(p) || s.isContainerRunning(p) || s.isPodReady(p) {
+		s.CreatedAt = createStart
+		return
+	}
+
+	s.CreatedAt = recvTime
 }
 
 // isPodScheduled reports whether p has condition PodScheduled=True.
@@ -386,7 +396,7 @@ func (ps PodSamples) ReadyCosts() []time.Duration {
 	})
 }
 
-// runPods starts a pod watch, creates all bound pods in one batch,
+// runPods starts a pod watch, creates all bound pods concurrently,
 // records sub-second start/ready timestamps from the watch stream, and enriches pull
 // timings from kubelet Pulled events.
 func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBindings) (PodSamples, error) {
@@ -412,14 +422,17 @@ func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBind
 	}
 
 	watchCtx, cancelWatch := context.WithCancel(ctx)
-	defer cancelWatch()
-
 	eventCh, errCh := util.WatchPods(watchCtx, b.config.Namespace, label)
 
 	createStart := time.Now()
 	createErrCh := make(chan error, 1)
-	go func() {
-		createErrCh <- util.CreatePods(watchCtx, manifests)
+	var createWg sync.WaitGroup
+	createWg.Go(func() {
+		createErrCh <- util.NewPodCreator().Create(watchCtx, manifests)
+	})
+	defer func() {
+		cancelWatch()
+		createWg.Wait()
 	}()
 
 	// Poll fallback catches any state transitions missed if the watch stream reconnects.
