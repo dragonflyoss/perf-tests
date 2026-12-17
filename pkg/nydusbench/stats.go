@@ -146,7 +146,7 @@ func (s *stats) report() *util.Report {
 	}
 	if pulls := pods.PullCosts(); len(pulls) > 0 {
 		s.addLatencyRow(report, "  3. pull queue", pods.PullWaitCosts(), "kubelet pull queue")
-		s.addLatencyRow(report, "  4. image pull", pulls, "token, manifest, bootstrap")
+		s.addLatencyRow(report, "  4. image pull", pulls, "token, manifest, config, bootstrap")
 	}
 	if starts := pods.ContainerStartCosts(); len(starts) > 0 {
 		s.addLatencyRow(report, "  5. container start", starts, "FUSE, overlayfs, runc")
@@ -197,7 +197,7 @@ func (s *stats) addLatencyRow(report *util.Report, label string, sorted []time.D
 func (s *stats) addNotedRow(report *util.Report, label string, cells []string, note string) {
 	var line strings.Builder
 	for _, cell := range cells {
-		fmt.Fprintf(&line, " %8s", cell)
+		fmt.Fprintf(&line, " %7s", cell)
 	}
 	if note != "" {
 		fmt.Fprintf(&line, "  (%s)", note)
