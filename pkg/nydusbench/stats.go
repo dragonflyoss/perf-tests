@@ -136,17 +136,20 @@ func (s *stats) report() *util.Report {
 	report.Blank()
 
 	report.Cells("Latency (ms)", util.TrendStats)
-	if pulls := pods.PullCosts(); len(pulls) > 0 {
-		report.Cells("  image pull", util.Latencies(pulls))
-		report.Cells("  pull+wait", util.Latencies(pods.PullWaitCosts()))
+	if schedules := pods.ScheduleCosts(); len(schedules) > 0 {
+		report.Cells("  schedule", util.Latencies(schedules))
 	}
-	if pulledToStarted := pods.PulledToStartedCosts(); len(pulledToStarted) > 0 {
-		report.Cells("  pull->start", util.Latencies(pulledToStarted))
+	if pulls := pods.PullCosts(); len(pulls) > 0 {
+		report.Cells("  pull wait", util.Latencies(pods.PullWaitCosts()))
+		report.Cells("  image pull", util.Latencies(pulls))
+	}
+	if runs := pods.ContainerRunCosts(); len(runs) > 0 {
+		report.Cells("  container run", util.Latencies(runs))
 	}
 	if starts := pods.StartCosts(); len(starts) > 0 {
-		report.Cells("  start", util.Latencies(starts))
+		report.Cells("  pod start", util.Latencies(starts))
 	}
-	report.Cells("  ready", util.Latencies(pods.ReadyCosts()))
+	report.Cells("  pod ready", util.Latencies(pods.ReadyCosts()))
 	report.Blank()
 
 	if result.Containerd.Enabled {
@@ -205,7 +208,7 @@ func (s *stats) addMetrics(report *util.Report) {
 	s.addHistogramRow(report, "  io backend", &ready.BackendOndemand.Op)
 	s.addHistogramRow(report, "  io fuse read", &ready.FSOpRead)
 	s.addHistogramRow(report, "  io fuse all", &ready.FSOpAll)
-	s.addHistogramRow(report, "  prefetch rdy", &ready.BackendPrefetch.Op)
+	s.addHistogramRow(report, "  prefetch ready", &ready.BackendPrefetch.Op)
 	if result.PrefetchMetrics != nil {
 		s.addHistogramRow(report, "  prefetch end", &end.BackendPrefetch.Op)
 	}

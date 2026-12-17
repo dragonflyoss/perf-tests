@@ -292,7 +292,7 @@ func (w *Workload) buildPod(namespace, name, runID, nodeName string) map[string]
 	}
 
 	spec := map[string]any{
-		"nodeName":                      nodeName,
+		"nodeSelector":                  map[string]string{"kubernetes.io/hostname": nodeName},
 		"restartPolicy":                 "Never",
 		"terminationGracePeriodSeconds": 0,
 		"tolerations":                   []any{map[string]any{"operator": "Exists"}},

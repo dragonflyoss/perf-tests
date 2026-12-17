@@ -7,15 +7,25 @@ lifecycle latencies, containerd pull breakdown (via OpenTelemetry), and `nydus-s
 
 - Nodes running upstream `containerd` and `nydus-snapshotter` v3 (serving `/metrics` on `127.0.0.1:4010`).
 - Target nodes labeled `d7y.io/nydus-snapshotter=true` (or pass `--node-selector`).
-- Optional, for containerd auth/manifest/config/bootstrap breakdown: enable containerd OTLP export in
-  `/etc/systemd/system/containerd.service.d/otel.conf` and restart `containerd`:
+- Optional, for containerd auth/manifest/config/bootstrap breakdown: run on each target node to enable OTLP export:
 
-  ```ini
+  ```shell
+  sudo mkdir -p /etc/systemd/system/containerd.service.d && \
+  sudo tee /etc/systemd/system/containerd.service.d/otel.conf >/dev/null <<'EOF'
   [Service]
   Environment="OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318"
   Environment="OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
   Environment="OTEL_SERVICE_NAME=containerd"
   Environment="OTEL_TRACES_SAMPLER=always_on"
+  EOF
+  sudo systemctl daemon-reload && sudo systemctl restart containerd
+  ```
+
+  To disable it afterwards:
+
+  ```shell
+  sudo rm -f /etc/systemd/system/containerd.service.d/otel.conf && \
+    sudo systemctl daemon-reload && sudo systemctl restart containerd
   ```
 
 ## Run in Kubernetes
@@ -25,7 +35,6 @@ lifecycle latencies, containerd pull breakdown (via OpenTelemetry), and `nydus-s
 
    ```shell
    kubectl create namespace nydus-bench
-   kubectl create secret generic nydus-bench-kubeconfig -n nydus-bench --from-file=config=$HOME/.kube/config
    kubectl create configmap nydus-bench-workload -n nydus-bench --from-file=workload.yaml=workloads/single-image.yaml
    ```
 
@@ -71,7 +80,7 @@ dfbench nydus-bench -f tools/nydus-bench/workloads/single-image.yaml --replicas 
 All knobs are flags, set them in the Job `args` or on the command line.
 
 | Flag                        | Default                            | Description                                       |
-|-----------------------------|------------------------------------|---------------------------------------------------|
+| --------------------------- | ---------------------------------- | ------------------------------------------------- |
 | `--namespace`               | `nydus-bench`                      | Namespace for benchmark and node agent pods.      |
 | `--node-selector`           | `d7y.io/nydus-snapshotter=true`    | Node label selector (`kubectl -l`), Ready nodes.  |
 | `--workload-path`, `-f`     | none                               | Path to the workload YAML file.                   |
@@ -104,11 +113,12 @@ nydus-bench
   Failed          0 of 20 (0.00%)
 
   Latency (ms)          min      avg      med    p(90)    p(95)    p(99)      max
+    schedule          12.00    24.50    22.00    38.00    44.00    52.00    52.00
+    pull wait          0.00  1827.80  1682.00  3380.00  3620.00  3830.00  3830.00
     image pull       185.00   312.40   298.00   440.00   490.00   520.00   520.00
-    pull+wait        185.00  2140.20  1980.00  3820.00  4110.00  4350.00  4350.00
-    pull->start      142.00   285.10   260.00   410.00   450.00   490.00   490.00
-    start            340.00  2430.50  2250.00  4210.00  4520.00  4810.00  4810.00
-    ready            510.00  2760.80  2590.00  4580.00  4910.00  5240.00  5240.00
+    container run    142.00   285.10   260.00   410.00   450.00   490.00   490.00
+    pod start        340.00  2430.50  2250.00  4210.00  4520.00  4810.00  4810.00
+    pod ready        510.00  2760.80  2590.00  4580.00  4910.00  5240.00  5240.00
 
   Containerd(ms)      count      ok%      min      avg      med    p(90)    p(95)    p(99)      max
     auth                 20  100.00%    28.10    44.20    41.50    62.00    71.00    84.00    84.00
@@ -127,7 +137,7 @@ nydus-bench
     io backend          412  100.00%    29.60    24.00    56.00    72.00   118.00
     io fuse read      18420  100.00%     2.10     1.20     4.10     7.80    19.50
     io fuse all       29100  100.00%     1.40     0.90     2.80     5.20    14.00
-    prefetch rdy        640  100.00%    45.20    36.00    88.00   112.00   180.00
+    prefetch ready     640  100.00%    45.20    36.00    88.00   112.00   180.00
     prefetch end       2480  100.00%    51.80    42.00   104.00   128.00   224.00
 
   Prefetch Tasks  48 total, 48 succeeded (100.00%), waited 18.2s
@@ -139,15 +149,15 @@ nydus-bench
   Result          PASSED, ✓ pod failed rate<0.01
 ```
 
-| Row              | Meaning                                                                             |
-|------------------|-------------------------------------------------------------------------------------|
-| `Latency`        | Image pull (kubelet `Pulled` event), container start, and `PodReady=True` latency.  |
-| `Containerd`     | Registry bearer auth, manifest `HEAD`/`GET`, config, and bootstrap HTTP from OTel.  |
-| `Nydus Hist`     | Prometheus histogram deltas from `nydus-snapshotter` `/metrics` across nodes.       |
-| `Prefetch Tasks` | Background prefetch task completions and time waited for prefetch to settle.        |
-| `Backend I/O`    | On-demand and prefetch bytes fetched from backend, broken down by `source`.         |
-| `Local Cache`    | Local blob cache read hits, writes, and live cached coverage across nodes.          |
-| `Result`         | `FAILED` and non-zero exit code when more than 1% of pods failed to become ready.   |
+| Row              | Meaning                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `Latency`        | Schedule, pull queue wait, image pull, container run, pod start, and pod ready.    |
+| `Containerd`     | Registry bearer auth, manifest `HEAD`/`GET`, config, and bootstrap HTTP from OTel. |
+| `Nydus Hist`     | Prometheus histogram deltas from `nydus-snapshotter` `/metrics` across nodes.      |
+| `Prefetch Tasks` | Background prefetch task completions and time waited for prefetch to settle.       |
+| `Backend I/O`    | On-demand and prefetch bytes fetched from backend, broken down by `source`.        |
+| `Local Cache`    | Local blob cache read hits, writes, and live cached coverage across nodes.         |
+| `Result`         | `FAILED` and non-zero exit code when more than 1% of pods failed to become ready.  |
 
 ## Build the image
 

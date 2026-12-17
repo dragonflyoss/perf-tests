@@ -248,7 +248,7 @@ func TestWorkload_BuildPod(t *testing.T) {
 						Labels map[string]string `json:"labels"`
 					} `json:"metadata"`
 					Spec struct {
-						NodeName         string `json:"nodeName"`
+						NodeSelector     map[string]string `json:"nodeSelector"`
 						ImagePullSecrets []struct {
 							Name string `json:"name"`
 						} `json:"imagePullSecrets"`
@@ -260,7 +260,7 @@ func TestWorkload_BuildPod(t *testing.T) {
 				if p.Metadata.Labels["team"] != "infra" || p.Metadata.Labels["component"] != podComponent || p.Metadata.Labels[runLabel] != "abc" {
 					t.Errorf("labels = %v", p.Metadata.Labels)
 				}
-				if p.Spec.NodeName != "worker-1" || len(p.Spec.ImagePullSecrets) != 1 || p.Spec.ImagePullSecrets[0].Name != "regcred" {
+				if p.Spec.NodeSelector["kubernetes.io/hostname"] != "worker-1" || len(p.Spec.ImagePullSecrets) != 1 || p.Spec.ImagePullSecrets[0].Name != "regcred" {
 					t.Errorf("spec = %+v", p.Spec)
 				}
 			},

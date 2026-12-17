@@ -34,6 +34,9 @@ import (
 const (
 	// podPollInterval is the fallback polling interval when pod watch events are delayed or disconnected.
 	podPollInterval = 2 * time.Second
+
+	// conditionTypePodScheduled is the Kubernetes PodScheduled condition type.
+	conditionTypePodScheduled = "PodScheduled"
 )
 
 var (
@@ -70,6 +73,12 @@ type PodSample struct {
 	// Image is the container image reference.
 	Image string
 
+	// HasSchedule is true when kube-scheduler bound the Pod (PodScheduled=True).
+	HasSchedule bool
+
+	// ScheduleCost is the elapsed time from batch create to PodScheduled=True.
+	ScheduleCost time.Duration
+
 	// AlreadyPresent is true when kubelet reported the image was already cached on the node.
 	AlreadyPresent bool
 
@@ -79,10 +88,7 @@ type PodSample struct {
 	// PullCost is the kubelet image pull duration excluding queue waiting.
 	PullCost time.Duration
 
-	// HasPullWait is true when kubelet reported a waiting-inclusive pull duration.
-	HasPullWait bool
-
-	// PullWaitCost is the kubelet image pull duration including queue waiting.
+	// PullWaitCost is the kubelet image pull queue wait duration (including waiting minus pull).
 	PullWaitCost time.Duration
 
 	// HasStart is true when the container reached the Running state.
@@ -91,8 +97,8 @@ type PodSample struct {
 	// StartCost is the elapsed time from batch create to container Running.
 	StartCost time.Duration
 
-	// PulledToStarted is the elapsed time from image pulled to container Running.
-	PulledToStarted time.Duration
+	// ContainerRunCost is the elapsed time from image pulled to container Running.
+	ContainerRunCost time.Duration
 
 	// ReadyCost is the elapsed time from batch create to PodReady=True.
 	ReadyCost time.Duration
@@ -105,6 +111,11 @@ type PodSample struct {
 func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
 	if p.Metadata.UID != "" {
 		s.UID = p.Metadata.UID
+	}
+
+	if !s.HasSchedule && s.isPodScheduled(p) {
+		s.HasSchedule = true
+		s.ScheduleCost = max(recvTime.Sub(createStart), 0)
 	}
 
 	if !s.HasStart && s.isContainerRunning(p) {
@@ -131,7 +142,7 @@ func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
 	return false
 }
 
-// applyEvents extracts pull durations from kubelet Pulled events and derives pulled-to-started duration.
+// applyEvents extracts pull and queue wait durations from kubelet Pulled events and derives container run duration.
 func (s *PodSample) applyEvents(events []util.Event) {
 	for _, e := range events {
 		if e.Reason != "Pulled" {
@@ -144,9 +155,8 @@ func (s *PodSample) applyEvents(events []util.Event) {
 				s.PullCost = cost
 			}
 			if m[2] != "" {
-				if waitCost, err := time.ParseDuration(strings.TrimRight(m[2], ".,")); err == nil {
-					s.HasPullWait = true
-					s.PullWaitCost = waitCost
+				if totalWait, err := time.ParseDuration(strings.TrimRight(m[2], ".,")); err == nil {
+					s.PullWaitCost = max(totalWait-s.PullCost, 0)
 				}
 			}
 			break
@@ -156,17 +166,25 @@ func (s *PodSample) applyEvents(events []util.Event) {
 			s.HasPull = true
 			s.AlreadyPresent = true
 			s.PullCost = 0
+			s.PullWaitCost = 0
 			break
 		}
 	}
 
 	if s.HasStart {
-		pullSpan := s.PullCost
-		if s.HasPullWait {
-			pullSpan = s.PullWaitCost
-		}
-		s.PulledToStarted = max(s.StartCost-pullSpan, 0)
+		s.ContainerRunCost = max(s.StartCost-s.ScheduleCost-s.PullWaitCost-s.PullCost, 0)
 	}
+}
+
+// isPodScheduled reports whether p has condition PodScheduled=True.
+func (s *PodSample) isPodScheduled(p util.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == conditionTypePodScheduled && c.Status == conditionStatusTrue {
+			return true
+		}
+	}
+
+	return false
 }
 
 // isContainerRunning reports whether any container in p is in the Running state.
@@ -272,6 +290,13 @@ func (ps PodSamples) sortedDurations(pick func(*PodSample) (time.Duration, bool)
 	return costs
 }
 
+// ScheduleCosts returns sorted pod creation to PodScheduled durations.
+func (ps PodSamples) ScheduleCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.ScheduleCost, s.HasSchedule
+	})
+}
+
 // PullCosts returns sorted image pull durations of cold-pulled pods.
 func (ps PodSamples) PullCosts() []time.Duration {
 	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
@@ -279,21 +304,17 @@ func (ps PodSamples) PullCosts() []time.Duration {
 	})
 }
 
-// PullWaitCosts returns sorted waiting-inclusive image pull durations of cold-pulled pods.
+// PullWaitCosts returns sorted kubelet image pull queue wait durations of cold-pulled pods.
 func (ps PodSamples) PullWaitCosts() []time.Duration {
 	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
-		if s.HasPullWait && !s.AlreadyPresent {
-			return s.PullWaitCost, true
-		}
-
-		return s.PullCost, s.HasPull && !s.AlreadyPresent
+		return s.PullWaitCost, s.HasPull && !s.AlreadyPresent
 	})
 }
 
-// PulledToStartedCosts returns sorted durations from image pulled to container started.
-func (ps PodSamples) PulledToStartedCosts() []time.Duration {
+// ContainerRunCosts returns sorted durations from image pulled to container running.
+func (ps PodSamples) ContainerRunCosts() []time.Duration {
 	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
-		return s.PulledToStarted, s.HasStart
+		return s.ContainerRunCost, s.HasStart
 	})
 }
 
