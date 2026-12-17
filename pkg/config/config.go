@@ -54,6 +54,9 @@ type Config struct {
 
 	// DfgetBench is the configuration for benchmarking concurrent dfget downloads on one peer.
 	DfgetBench DfgetBenchConfig `yaml:"dfget_bench,omitempty" mapstructure:"dfget_bench,omitempty"`
+
+	// NydusBench is the configuration for benchmarking Nydus v3 pod startups.
+	NydusBench NydusBenchConfig `yaml:"nydus_bench,omitempty" mapstructure:"nydus_bench,omitempty"`
 }
 
 // DragonflyConfig is the configuration for benchmarking dragonfly.
@@ -201,6 +204,57 @@ type DfgetBenchConfig struct {
 	MetricsPort uint32 `yaml:"metrics_port,omitempty" mapstructure:"metrics_port,omitempty"`
 }
 
+// NydusBenchConfig is the configuration for benchmarking Nydus v3 pod startups.
+type NydusBenchConfig struct {
+	// Namespace is the namespace to run the benchmark and node agent pods in.
+	Namespace string `yaml:"namespace,omitempty" mapstructure:"namespace,omitempty"`
+
+	// NodeSelector is the Kubernetes label selector used to select all target Ready nodes.
+	NodeSelector string `yaml:"node_selector,omitempty" mapstructure:"node_selector,omitempty"`
+
+	// WorkloadPath is the path to the YAML file defining the Nydus v3 image workloads.
+	WorkloadPath string `yaml:"workload_path,omitempty" mapstructure:"workload_path,omitempty"`
+
+	// Replicas overrides the pod count of each workload entry when greater than 0; 0 uses each workload's replicas (default 1).
+	Replicas uint32 `yaml:"replicas,omitempty" mapstructure:"replicas,omitempty"`
+
+	// KeepPods keeps benchmark pods after the run finishes for inspection.
+	KeepPods bool `yaml:"keep_pods,omitempty" mapstructure:"keep_pods,omitempty"`
+
+	// ImagePullSecrets are the Kubernetes secret names used to pull private images.
+	ImagePullSecrets []string `yaml:"image_pull_secrets,omitempty" mapstructure:"image_pull_secrets,omitempty"`
+
+	// PodLabels are extra key=value labels applied to every benchmark pod.
+	PodLabels []string `yaml:"pod_labels,omitempty" mapstructure:"pod_labels,omitempty"`
+
+	// PrefetchWait is the maximum duration to wait after all pods are ready for background prefetch to settle, 0 to skip.
+	PrefetchWait time.Duration `yaml:"prefetch_wait,omitempty" mapstructure:"prefetch_wait,omitempty"`
+
+	// MetricsPort is the localhost port of nydus-snapshotter /metrics on each node.
+	MetricsPort uint32 `yaml:"metrics_port,omitempty" mapstructure:"metrics_port,omitempty"`
+
+	// CacheDir is the host directory holding the shared Nydus v3 blob cache.
+	CacheDir string `yaml:"cache_dir,omitempty" mapstructure:"cache_dir,omitempty"`
+
+	// ContainerdSocket is the host containerd CRI socket path.
+	ContainerdSocket string `yaml:"containerd_socket,omitempty" mapstructure:"containerd_socket,omitempty"`
+
+	// ContainerdOTelPort is the localhost port on each node agent pod receiving containerd OTLP/HTTP traces, 0 to disable.
+	ContainerdOTelPort uint32 `yaml:"containerd_otel_port,omitempty" mapstructure:"containerd_otel_port,omitempty"`
+
+	// AgentImage is the image of the privileged node agent pod (must contain crictl, curl and dfbench).
+	AgentImage string `yaml:"agent_image,omitempty" mapstructure:"agent_image,omitempty"`
+
+	// CleanContainerdImages removes target images from containerd via crictl rmi during cleanup.
+	CleanContainerdImages bool `yaml:"clean_containerd_images,omitempty" mapstructure:"clean_containerd_images,omitempty"`
+
+	// CleanCache evicts unlocked blobs from CacheDir during cleanup.
+	CleanCache bool `yaml:"clean_cache,omitempty" mapstructure:"clean_cache,omitempty"`
+
+	// DropPageCache drops Linux page, dentry and inode caches during cleanup.
+	DropPageCache bool `yaml:"drop_page_cache,omitempty" mapstructure:"drop_page_cache,omitempty"`
+}
+
 // New bench configuration.
 func New() *Config {
 	return &Config{
@@ -250,6 +304,20 @@ func New() *Config {
 			File:          "1g",
 			OutputDir:     "/tmp",
 			MetricsPort:   4002,
+		},
+		NydusBench: NydusBenchConfig{
+			Namespace:             "nydus-bench",
+			NodeSelector:          "d7y.io/nydus-snapshotter=true",
+			Replicas:              0,
+			PrefetchWait:          30 * time.Second,
+			MetricsPort:           4010,
+			CacheDir:              "/var/lib/nydus-snapshotter/cache",
+			ContainerdSocket:      "/run/containerd/containerd.sock",
+			ContainerdOTelPort:    4318,
+			AgentImage:            "dragonflyoss/nydus-bench:latest",
+			CleanContainerdImages: true,
+			CleanCache:            true,
+			DropPageCache:         true,
 		},
 	}
 }

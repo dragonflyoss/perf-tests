@@ -44,9 +44,10 @@ const (
 // Pod is the subset of the Kubernetes Pod read by the benchmarks.
 type Pod struct {
 	Metadata struct {
-		Name              string    `json:"name"`
-		UID               string    `json:"uid"`
-		CreationTimestamp time.Time `json:"creationTimestamp"`
+		Name              string            `json:"name"`
+		UID               string            `json:"uid"`
+		Labels            map[string]string `json:"labels"`
+		CreationTimestamp time.Time         `json:"creationTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
 		NodeName string `json:"nodeName"`
@@ -55,17 +56,37 @@ type Pod struct {
 		Phase             string            `json:"phase"`
 		Reason            string            `json:"reason"`
 		Message           string            `json:"message"`
+		Conditions        []PodCondition    `json:"conditions"`
 		ContainerStatuses []ContainerStatus `json:"containerStatuses"`
 	} `json:"status"`
 }
 
+// PodCondition is the subset of the Kubernetes PodCondition read by the benchmarks.
+type PodCondition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason"`
+	Message            string    `json:"message"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
+}
+
 // ContainerStatus is the subset of the Kubernetes ContainerStatus read by the benchmarks.
 type ContainerStatus struct {
+	Name  string `json:"name"`
+	Ready bool   `json:"ready"`
 	State struct {
 		Waiting *struct {
 			Reason  string `json:"reason"`
 			Message string `json:"message"`
 		} `json:"waiting"`
+		Running *struct {
+			StartedAt time.Time `json:"startedAt"`
+		} `json:"running"`
+		Terminated *struct {
+			ExitCode int32  `json:"exitCode"`
+			Reason   string `json:"reason"`
+			Message  string `json:"message"`
+		} `json:"terminated"`
 	} `json:"state"`
 }
 

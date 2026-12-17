@@ -1,0 +1,75 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nydus-bench-cleanup
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  parallelism: 1
+  completions: 1
+  template:
+    metadata:
+      labels:
+        app: dragonfly
+        component: nydus-bench-cleanup
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nydus-bench-cleanup
+          image: dragonflyoss/nydus-bench:latest
+          imagePullPolicy: 'Always'
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ['ALL']
+          resources:
+            requests:
+              cpu: '500m'
+              memory: 512Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi
+          # The image entrypoint is "dfbench nydus-bench". cleanup removes
+          # benchmark pods, runs crictl rmi on the target images, evicts unlocked
+          # blobs from the Nydus disk cache under .gc.lock and drops the Linux
+          # page cache on the target nodes.
+          args:
+            - 'cleanup'
+            - '--namespace=nydus-bench'
+            - '--node-selector=d7y.io/nydus-snapshotter=true'
+            # - '--node-selector=kubernetes.io/hostname=worker-1'
+            - '--workload-path=/etc/nydus-bench/workload.yaml'
+            - '--cache-dir=/var/lib/nydus-snapshotter/cache'
+            - '--containerd-socket=/run/containerd/containerd.sock'
+            - '--agent-image=dragonflyoss/nydus-bench:latest'
+            - '--clean-containerd-images=true'
+            - '--clean-cache=true'
+            - '--drop-page-cache=true'
+            - '--timeout=15m'
+          env:
+            - name: KUBECONFIG
+              value: /etc/kubeconfig/config
+          volumeMounts:
+            - name: kubeconfig
+              mountPath: /etc/kubeconfig
+              readOnly: true
+            - name: workload
+              mountPath: /etc/nydus-bench
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: kubeconfig
+          secret:
+            secretName: nydus-bench-kubeconfig
+        - name: workload
+          configMap:
+            name: nydus-bench-workload
+        - name: tmp
+          emptyDir: {}

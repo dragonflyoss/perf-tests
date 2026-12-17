@@ -1,0 +1,460 @@
+/*
+ *     Copyright 2026 The Dragonfly Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package nydusbench
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dragonflyoss/perf-tests/pkg/util"
+	"github.com/sirupsen/logrus"
+)
+
+const (
+	// podPollInterval is the fallback polling interval when pod watch events are delayed or disconnected.
+	podPollInterval = 2 * time.Second
+)
+
+var (
+	// pulledDurationRe captures both pull duration and optional waiting-inclusive duration from kubelet Pulled events.
+	pulledDurationRe = regexp.MustCompile(`^Successfully pulled image "[^"]*" in (\S+)(?: \((\S+) including waiting\))?`)
+
+	// alreadyPresentRe matches kubelet Pulled events when the image was already cached on the node.
+	alreadyPresentRe = regexp.MustCompile(`already present on machine`)
+
+	// containerFailureReasons are waiting reasons that mark a pod startup failed.
+	containerFailureReasons = map[string]bool{
+		"ErrImagePull":               true,
+		"ImagePullBackOff":           true,
+		"InvalidImageName":           true,
+		"ErrImageNeverPull":          true,
+		"CreateContainerConfigError": true,
+		"CreateContainerError":       true,
+		"CrashLoopBackOff":           true,
+		"RunContainerError":          true,
+	}
+)
+
+// PodSample records the startup lifecycle timings and outcome of a single Pod.
+type PodSample struct {
+	// Name is the Kubernetes Pod name.
+	Name string
+
+	// UID is the Kubernetes Pod UID used to join kubelet events.
+	UID string
+
+	// Node is the target node name the Pod was pinned to.
+	Node string
+
+	// Image is the container image reference.
+	Image string
+
+	// AlreadyPresent is true when kubelet reported the image was already cached on the node.
+	AlreadyPresent bool
+
+	// HasPull is true when a kubelet Pulled event was parsed for this Pod.
+	HasPull bool
+
+	// PullCost is the kubelet image pull duration excluding queue waiting.
+	PullCost time.Duration
+
+	// HasPullWait is true when kubelet reported a waiting-inclusive pull duration.
+	HasPullWait bool
+
+	// PullWaitCost is the kubelet image pull duration including queue waiting.
+	PullWaitCost time.Duration
+
+	// HasStart is true when the container reached the Running state.
+	HasStart bool
+
+	// StartCost is the elapsed time from batch create to container Running.
+	StartCost time.Duration
+
+	// PulledToStarted is the elapsed time from image pulled to container Running.
+	PulledToStarted time.Duration
+
+	// ReadyCost is the elapsed time from batch create to PodReady=True.
+	ReadyCost time.Duration
+
+	// Err records why the Pod failed to become ready, nil on success.
+	Err error
+}
+
+// update updates s from a Pod snapshot observed at recvTime and reports whether the pod reached a terminal state.
+func (s *PodSample) update(p util.Pod, createStart, recvTime time.Time) bool {
+	if p.Metadata.UID != "" {
+		s.UID = p.Metadata.UID
+	}
+
+	if !s.HasStart && s.isContainerRunning(p) {
+		s.HasStart = true
+		s.StartCost = max(recvTime.Sub(createStart), 0)
+	}
+
+	if s.isPodReady(p) {
+		if !s.HasStart {
+			s.HasStart = true
+			s.StartCost = max(recvTime.Sub(createStart), 0)
+		}
+		s.ReadyCost = max(recvTime.Sub(createStart), 0)
+		logrus.Debugf("pod %s ready on %s in %s", s.Name, s.Node, s.ReadyCost.Round(time.Millisecond))
+		return true
+	}
+
+	if err := s.podFailure(p); err != nil {
+		s.Err = err
+		logrus.Errorf("pod %s failed on %s: %v", s.Name, s.Node, err)
+		return true
+	}
+
+	return false
+}
+
+// applyEvents extracts pull durations from kubelet Pulled events and derives pulled-to-started duration.
+func (s *PodSample) applyEvents(events []util.Event) {
+	for _, e := range events {
+		if e.Reason != "Pulled" {
+			continue
+		}
+
+		if m := pulledDurationRe.FindStringSubmatch(e.Message); m != nil {
+			if cost, err := time.ParseDuration(strings.TrimRight(m[1], ".,")); err == nil {
+				s.HasPull = true
+				s.PullCost = cost
+			}
+			if m[2] != "" {
+				if waitCost, err := time.ParseDuration(strings.TrimRight(m[2], ".,")); err == nil {
+					s.HasPullWait = true
+					s.PullWaitCost = waitCost
+				}
+			}
+			break
+		}
+
+		if alreadyPresentRe.MatchString(e.Message) {
+			s.HasPull = true
+			s.AlreadyPresent = true
+			s.PullCost = 0
+			break
+		}
+	}
+
+	if s.HasStart {
+		pullSpan := s.PullCost
+		if s.HasPullWait {
+			pullSpan = s.PullWaitCost
+		}
+		s.PulledToStarted = max(s.StartCost-pullSpan, 0)
+	}
+}
+
+// isContainerRunning reports whether any container in p is in the Running state.
+func (s *PodSample) isContainerRunning(p util.Pod) bool {
+	for _, cs := range p.Status.ContainerStatuses {
+		if cs.State.Running != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isPodReady reports whether p has condition Ready=True.
+func (s *PodSample) isPodReady(p util.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == conditionTypeReady && c.Status == conditionStatusTrue {
+			return true
+		}
+	}
+
+	return false
+}
+
+// podFailure returns a non-nil error when p failed or entered a fatal container waiting or exit state.
+func (s *PodSample) podFailure(p util.Pod) error {
+	if p.Status.Phase == util.PodFailed {
+		if p.Status.Reason != "" {
+			return fmt.Errorf("%s: %s", p.Status.Reason, p.Status.Message)
+		}
+
+		for _, cs := range p.Status.ContainerStatuses {
+			if t := cs.State.Terminated; t != nil {
+				return fmt.Errorf("container terminated (%s, exit=%d): %s", t.Reason, t.ExitCode, t.Message)
+			}
+		}
+
+		return errors.New("pod phase Failed")
+	}
+
+	for _, cs := range p.Status.ContainerStatuses {
+		if w := cs.State.Waiting; w != nil && containerFailureReasons[w.Reason] {
+			return fmt.Errorf("%s: %s", w.Reason, w.Message)
+		}
+		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+			return fmt.Errorf("container exited (%s, exit=%d): %s", t.Reason, t.ExitCode, t.Message)
+		}
+	}
+
+	return nil
+}
+
+// PodSamples is the slice of PodSamples collected across all benchmark pods.
+type PodSamples []*PodSample
+
+// Succeeded returns the number of pods that became ready without error.
+func (ps PodSamples) Succeeded() int {
+	var n int
+	for _, s := range ps {
+		if s.Err == nil {
+			n++
+		}
+	}
+
+	return n
+}
+
+// AlreadyPresentCount returns the number of pods whose image was already cached on the node.
+func (ps PodSamples) AlreadyPresentCount() int {
+	var n int
+	for _, s := range ps {
+		if s.Err == nil && s.AlreadyPresent {
+			n++
+		}
+	}
+
+	return n
+}
+
+// Passed reports whether the pod failure rate is below util.FailedRateThreshold.
+func (ps PodSamples) Passed() bool {
+	if len(ps) == 0 {
+		return false
+	}
+
+	return float64(len(ps)-ps.Succeeded())/float64(len(ps)) < util.FailedRateThreshold
+}
+
+// sortedDurations extracts and sorts durations from succeeded pods where pick reports ok=true.
+func (ps PodSamples) sortedDurations(pick func(*PodSample) (time.Duration, bool)) []time.Duration {
+	costs := make([]time.Duration, 0, len(ps))
+	for _, s := range ps {
+		if s.Err != nil {
+			continue
+		}
+
+		if d, ok := pick(s); ok {
+			costs = append(costs, d)
+		}
+	}
+	slices.Sort(costs)
+
+	return costs
+}
+
+// PullCosts returns sorted image pull durations of cold-pulled pods.
+func (ps PodSamples) PullCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.PullCost, s.HasPull && !s.AlreadyPresent
+	})
+}
+
+// PullWaitCosts returns sorted waiting-inclusive image pull durations of cold-pulled pods.
+func (ps PodSamples) PullWaitCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		if s.HasPullWait && !s.AlreadyPresent {
+			return s.PullWaitCost, true
+		}
+
+		return s.PullCost, s.HasPull && !s.AlreadyPresent
+	})
+}
+
+// PulledToStartedCosts returns sorted durations from image pulled to container started.
+func (ps PodSamples) PulledToStartedCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.PulledToStarted, s.HasStart
+	})
+}
+
+// StartCosts returns sorted pod creation to container running durations.
+func (ps PodSamples) StartCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.StartCost, s.HasStart
+	})
+}
+
+// ReadyCosts returns sorted pod creation to PodReady durations.
+func (ps PodSamples) ReadyCosts() []time.Duration {
+	return ps.sortedDurations(func(s *PodSample) (time.Duration, bool) {
+		return s.ReadyCost, true
+	})
+}
+
+// watchEvent pairs a Pod object from `kubectl get pods -w` with the local receive time.
+type watchEvent struct {
+	// pod is the decoded Pod object.
+	pod util.Pod
+
+	// recvTime is the local timestamp when the watch event arrived.
+	recvTime time.Time
+}
+
+// runPods starts a pod watch, creates all bound pods in one batch,
+// records sub-second start/ready timestamps from the watch stream, and enriches pull
+// timings from kubelet Pulled events.
+func (b *nydusBench) runPods(ctx context.Context, runID string, bindings PodBindings) (PodSamples, error) {
+	label := runLabel + "=" + runID
+
+	samples := make(PodSamples, 0, len(bindings))
+	pending := make(map[string]*PodSample, len(bindings))
+	manifests := make([]any, 0, len(bindings))
+	for i := range bindings {
+		binding := &bindings[i]
+		name := fmt.Sprintf("nydus-bench-%s-%d", runID, i)
+		sample := &PodSample{Name: name, Node: binding.nodeName, Image: binding.workload.Image}
+		samples = append(samples, sample)
+		pending[name] = sample
+		manifests = append(manifests, binding.workload.buildPod(b.config.Namespace, name, runID, binding.nodeName))
+	}
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	eventCh, errCh := b.watchPods(watchCtx, label)
+
+	createStart := time.Now()
+	if err := util.CreatePods(ctx, manifests); err != nil {
+		return nil, err
+	}
+
+	// Poll fallback catches any state transitions missed if the watch stream reconnects.
+	pollTicker := time.NewTicker(podPollInterval)
+	defer pollTicker.Stop()
+
+	for len(pending) > 0 {
+		select {
+		case <-ctx.Done():
+			for _, s := range pending {
+				s.Err = fmt.Errorf("timed out waiting for pod ready: %w", ctx.Err())
+			}
+
+			return samples, nil
+		case ev, ok := <-eventCh:
+			if !ok {
+				// Watch exited unexpectedly; rely on periodic list fallback.
+				eventCh = nil
+				continue
+			}
+
+			if s, exists := pending[ev.pod.Metadata.Name]; exists && s.update(ev.pod, createStart, ev.recvTime) {
+				delete(pending, ev.pod.Metadata.Name)
+			}
+		case err, ok := <-errCh:
+			if ok && err != nil && ctx.Err() == nil {
+				logrus.Debugf("pod watch ended, continuing with polling: %v", err)
+			}
+			errCh = nil
+		case <-pollTicker.C:
+			pods, err := util.ListPods(ctx, b.config.Namespace, label)
+			if err != nil {
+				logrus.Debugf("poll pods failed: %v", err)
+				continue
+			}
+
+			now := time.Now()
+			for _, p := range pods {
+				if s, exists := pending[p.Metadata.Name]; exists && s.update(p, createStart, now) {
+					delete(pending, p.Metadata.Name)
+				}
+			}
+		}
+	}
+
+	// Enrich every pod with sub-second kubelet Pulled event durations.
+	events, err := util.ListPodEvents(ctx, b.config.Namespace)
+	if err != nil {
+		logrus.Warnf("failed to list pod events for pull timings: %v", err)
+		return samples, nil
+	}
+
+	for _, s := range samples {
+		if s.UID == "" {
+			continue
+		}
+
+		s.applyEvents(events[s.UID])
+	}
+
+	return samples, nil
+}
+
+// watchPods streams `kubectl get pods -w -o json` and emits each Pod object with its receive timestamp.
+func (b *nydusBench) watchPods(ctx context.Context, label string) (<-chan watchEvent, <-chan error) {
+	eventCh := make(chan watchEvent, 128)
+	errCh := make(chan error, 1)
+
+	cmd := util.KubeCtlCommand(ctx, "get", "pods", "-n", b.config.Namespace, "-l", label, "-w", "-o", "json")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		close(eventCh)
+		errCh <- err
+		close(errCh)
+		return eventCh, errCh
+	}
+
+	if err := cmd.Start(); err != nil {
+		close(eventCh)
+		errCh <- err
+		close(errCh)
+		return eventCh, errCh
+	}
+
+	go func() {
+		defer close(eventCh)
+		defer close(errCh)
+		defer func() {
+			// Reap the kubectl watch process; non-zero exit is expected when watchCtx is canceled.
+			_ = cmd.Wait()
+		}()
+
+		dec := json.NewDecoder(stdout)
+		for {
+			var p util.Pod
+			if err := dec.Decode(&p); err != nil {
+				if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+					errCh <- err
+				}
+				return
+			}
+
+			select {
+			case eventCh <- watchEvent{pod: p, recvTime: time.Now()}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return eventCh, errCh
+}
