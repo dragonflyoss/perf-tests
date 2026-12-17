@@ -17,6 +17,7 @@
 package util
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -36,5 +37,107 @@ func TestDecodePod(t *testing.T) {
 
 	if len(p.Status.ContainerStatuses) != 1 || p.Status.ContainerStatuses[0].State.Waiting.Reason != "ErrImagePull" {
 		t.Fatalf("unexpected container statuses: %+v", p.Status.ContainerStatuses)
+	}
+}
+
+func TestPodCreator_Create(t *testing.T) {
+	tests := []struct {
+		name string
+		pods []any
+	}{
+		{
+			name: "nil pods returns nil",
+			pods: nil,
+		},
+		{
+			name: "empty pods returns nil",
+			pods: []any{},
+		},
+	}
+
+	creator := NewPodCreator()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := creator.Create(context.Background(), tc.pods); err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestPodCreator_SplitBatches(t *testing.T) {
+	tests := []struct {
+		name         string
+		count        int
+		minBatchSize int
+		maxWorkers   int
+		wantBatches  int
+	}{
+		{
+			name:         "empty slice returns nil",
+			count:        0,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  0,
+		},
+		{
+			name:         "zero limits fall back to single batch",
+			count:        25,
+			minBatchSize: 0,
+			maxWorkers:   0,
+			wantBatches:  1,
+		},
+		{
+			name:         "small batch stays single worker",
+			count:        8,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  1,
+		},
+		{
+			name:         "fifty pods split into five balanced batches",
+			count:        50,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  5,
+		},
+		{
+			name:         "five hundred pods cap at max workers",
+			count:        500,
+			minBatchSize: 10,
+			maxWorkers:   32,
+			wantBatches:  32,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pods := make([]any, tc.count)
+			for i := range pods {
+				pods[i] = i
+			}
+
+			creator := &podCreator{minBatchSize: tc.minBatchSize, maxWorkers: tc.maxWorkers}
+			got := creator.splitBatches(pods)
+			if len(got) != tc.wantBatches {
+				t.Fatalf("len(splitBatches()) = %d, want %d", len(got), tc.wantBatches)
+			}
+
+			seen := 0
+			for i, b := range got {
+				if len(b) == 0 {
+					t.Fatalf("batch %d is empty", i)
+				}
+				for _, v := range b {
+					if v.(int) != seen {
+						t.Fatalf("batch %d element = %v, want %d", i, v, seen)
+					}
+					seen++
+				}
+			}
+			if seen != tc.count {
+				t.Fatalf("total elements = %d, want %d", seen, tc.count)
+			}
+		})
 	}
 }
