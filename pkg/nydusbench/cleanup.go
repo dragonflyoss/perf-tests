@@ -49,6 +49,12 @@ type CleanupSummary struct {
 
 	// PageCacheDropped is true when Linux page cache was dropped.
 	PageCacheDropped bool
+
+	// DragonflyPeerCleaned is true when the Dragonfly peer DaemonSet cache was cleared.
+	DragonflyPeerCleaned bool
+
+	// DragonflySeedPeerCleaned is true when the Dragonfly seed peer StatefulSet cache was cleared.
+	DragonflySeedPeerCleaned bool
 }
 
 // Add merges another CleanupSummary into c.
@@ -58,6 +64,8 @@ func (c *CleanupSummary) Add(o CleanupSummary) {
 	c.CacheEvicted.EvictedBytes += o.CacheEvicted.EvictedBytes
 	c.CacheEvicted.SkippedBlobs += o.CacheEvicted.SkippedBlobs
 	c.PageCacheDropped = c.PageCacheDropped || o.PageCacheDropped
+	c.DragonflyPeerCleaned = c.DragonflyPeerCleaned || o.DragonflyPeerCleaned
+	c.DragonflySeedPeerCleaned = c.DragonflySeedPeerCleaned || o.DragonflySeedPeerCleaned
 }
 
 // Cleanup deletes benchmark pods, removes target images, clears Nydus local disk cache and drops page cache.
@@ -88,21 +96,42 @@ func (b *nydusBench) Cleanup(ctx context.Context) error {
 		return fmt.Errorf("delete agent pods: %w", err)
 	}
 
-	agentID := b.newID()
-	agents, err := b.startNodeAgents(ctx, nodes, agentID, false)
-	if err != nil {
-		return err
-	}
-	defer b.stopNodeAgents(context.WithoutCancel(ctx), agentID)
+	var summary CleanupSummary
+	if b.config.CleanContainerdImages || b.config.CleanCache || b.config.DropPageCache {
+		agentID := b.newID()
+		agents, err := b.startNodeAgents(ctx, nodes, agentID, false)
+		if err != nil {
+			return err
+		}
+		defer b.stopNodeAgents(context.WithoutCancel(ctx), agentID)
 
-	summary, err := b.cleanupNodes(ctx, agents, images)
-	if err != nil {
-		return err
+		summary, err = b.cleanupNodes(ctx, agents, images)
+		if err != nil {
+			return err
+		}
 	}
 
-	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%s, %d skipped), page cache dropped=%v\n",
+	if b.config.CleanDragonflyPeer {
+		peer := util.Workload{Label: b.config.PeerLabel, ConfigMap: b.config.PeerConfigMap}
+		if err := util.CleanupPeerWorkload(ctx, b.config.DragonflyNamespace, peer); err != nil {
+			return err
+		}
+
+		summary.DragonflyPeerCleaned = true
+	}
+
+	if b.config.CleanDragonflySeedPeer {
+		seed := util.Workload{Label: b.config.SeedPeerLabel, ConfigMap: b.config.SeedPeerConfigMap}
+		if err := util.CleanupSeedWorkload(ctx, b.config.DragonflyNamespace, seed); err != nil {
+			return err
+		}
+
+		summary.DragonflySeedPeerCleaned = true
+	}
+
+	fmt.Printf("Cleanup on %d node(s) complete: %d images removed, %d cache blobs evicted (%s, %d skipped), page cache dropped=%v, dragonfly peer=%v, seed peer=%v\n",
 		len(nodes), summary.ImagesRemoved, summary.CacheEvicted.EvictedBlobs, humanize.IBytes(summary.CacheEvicted.EvictedBytes),
-		summary.CacheEvicted.SkippedBlobs, summary.PageCacheDropped)
+		summary.CacheEvicted.SkippedBlobs, summary.PageCacheDropped, summary.DragonflyPeerCleaned, summary.DragonflySeedPeerCleaned)
 
 	return nil
 }

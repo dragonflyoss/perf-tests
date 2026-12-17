@@ -79,27 +79,34 @@ dfbench nydus-bench -f tools/nydus-bench/workloads/single.yaml --replicas 20
 
 All knobs are flags, set them in the Job `args` or on the command line.
 
-| Flag                        | Default                            | Description                                       |
-| --------------------------- | ---------------------------------- | ------------------------------------------------- |
-| `--namespace`               | `nydus-bench`                      | Namespace for benchmark and node agent pods.      |
-| `--node-selector`           | `d7y.io/nydus-snapshotter=true`    | Node label selector (`kubectl -l`), Ready nodes.  |
-| `--workload-path`, `-f`     | none                               | Path to the workload YAML file.                   |
-| `--replicas`                | `0`                                | Override pod count per entry (`0` uses YAML).     |
-| `--keep-pods`               | `false`                            | Keep benchmark pods after the run finishes.       |
-| `--image-pull-secret`       | none                               | Repeatable `imagePullSecret` name.                |
-| `--pod-label`               | none                               | Repeatable `key=value` label for benchmark pods.  |
-| `--prefetch-wait`           | `30s`                              | Max wait after Ready for prefetch (`0s` off).     |
-| `--metrics-port`            | `4010`                             | Localhost port of `nydus-snapshotter` `/metrics`. |
-| `--cache-dir`               | `/var/lib/nydus-snapshotter/cache` | Host Nydus blob cache directory.                  |
-| `--containerd-socket`       | `/run/containerd/containerd.sock`  | Host containerd CRI socket path.                  |
-| `--containerd-otel-port`    | `4318`                             | Node agent OTLP/HTTP port (`0` off).              |
-| `--agent-image`             | `dragonflyoss/nydus-bench:latest`  | Node agent image (`crictl`, `curl`, `dfbench`).   |
-| `--clean-containerd-images` | `true`                             | cleanup: remove target images via `crictl rmi`.   |
-| `--clean-cache`             | `true`                             | cleanup: evict unlocked blobs under `.gc.lock`.   |
-| `--drop-page-cache`         | `true`                             | cleanup: drop Linux page, dentry, inode caches.   |
-| `--timeout`                 | `30m`                              | Overall benchmark or cleanup timeout.             |
-| `--kubeconfig`              | none                               | Kubeconfig path, defaults to `$KUBECONFIG`.       |
-| `--log-level`               | `info`                             | `debug` prints every `kubectl` command.           |
+| Flag                          | Default                            | Description                                    |
+| ----------------------------- | ---------------------------------- | ---------------------------------------------- |
+| `--namespace`                 | `nydus-bench`                      | Namespace for benchmark and node agent pods.   |
+| `--node-selector`             | `d7y.io/nydus-snapshotter=true`    | Node selector (`kubectl -l`) for Ready nodes.  |
+| `--workload-path`, `-f`       | none                               | Path to the workload YAML file.                |
+| `--replicas`                  | `0`                                | Override pod count per entry (`0` uses YAML).  |
+| `--keep-pods`                 | `false`                            | Keep benchmark pods after the run finishes.    |
+| `--image-pull-secret`         | none                               | Repeatable `imagePullSecret` name.             |
+| `--pod-label`                 | none                               | Repeatable `key=value` label for pods.         |
+| `--prefetch-wait`             | `30s`                              | Max wait after Ready for prefetch (`0s` off).  |
+| `--metrics-port`              | `4010`                             | Localhost port of `nydus-snapshotter` metrics. |
+| `--cache-dir`                 | `/var/lib/nydus-snapshotter/cache` | Host Nydus blob cache directory.               |
+| `--containerd-socket`         | `/run/containerd/containerd.sock`  | Host containerd CRI socket path.               |
+| `--containerd-otel-port`      | `4318`                             | Node agent OTLP/HTTP port (`0` off).           |
+| `--agent-image`               | `dragonflyoss/nydus-bench:latest`  | Node agent image (`crictl`, `curl`, dfbench).  |
+| `--clean-containerd-images`   | `true`                             | cleanup: remove images via `crictl rmi`.       |
+| `--clean-cache`               | `true`                             | cleanup: evict blobs under `.gc.lock`.         |
+| `--drop-page-cache`           | `true`                             | cleanup: drop Linux page/dentry/inode caches.  |
+| `--clean-dragonfly-peer`      | `false`                            | cleanup: restart Dragonfly peer DaemonSet.     |
+| `--clean-dragonfly-seed-peer` | `false`                            | cleanup: restart Dragonfly seed StatefulSet.   |
+| `--dragonfly-namespace`       | `dragonfly-system`                 | cleanup: namespace of Dragonfly workloads.     |
+| `--peer-label`                | `component=client`                 | cleanup: label selector of peer DaemonSet/CM.  |
+| `--peer-configmap`            | none                               | cleanup: peer ConfigMap (default by label).    |
+| `--seed-peer-label`           | `component=seed-client`            | cleanup: label selector of seed StatefulSet.   |
+| `--seed-peer-configmap`       | none                               | cleanup: seed ConfigMap (default by label).    |
+| `--timeout`                   | `30m`                              | Overall benchmark or cleanup timeout.          |
+| `--kubeconfig`                | none                               | Kubeconfig path, defaults to `$KUBECONFIG`.    |
+| `--log-level`                 | `info`                             | `debug` prints every `kubectl` command.        |
 
 ## Reading the report
 

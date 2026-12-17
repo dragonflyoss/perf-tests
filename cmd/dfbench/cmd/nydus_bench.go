@@ -79,6 +79,13 @@ func init() {
 	cleanupFlags.BoolVar(&cfg.NydusBench.CleanContainerdImages, "clean-containerd-images", cfg.NydusBench.CleanContainerdImages, "Remove target images from containerd via crictl rmi")
 	cleanupFlags.BoolVar(&cfg.NydusBench.CleanCache, "clean-cache", cfg.NydusBench.CleanCache, "Evict unlocked blobs from --cache-dir under .gc.lock")
 	cleanupFlags.BoolVar(&cfg.NydusBench.DropPageCache, "drop-page-cache", cfg.NydusBench.DropPageCache, "Drop Linux page, dentry and inode caches via /proc/sys/vm/drop_caches")
+	cleanupFlags.BoolVar(&cfg.NydusBench.CleanDragonflyPeer, "clean-dragonfly-peer", cfg.NydusBench.CleanDragonflyPeer, "Disable storage.keep and restart the Dragonfly peer DaemonSet to clear its cache")
+	cleanupFlags.BoolVar(&cfg.NydusBench.CleanDragonflySeedPeer, "clean-dragonfly-seed-peer", cfg.NydusBench.CleanDragonflySeedPeer, "Disable storage.keep and restart the Dragonfly seed peer StatefulSet to clear its cache")
+	cleanupFlags.StringVar(&cfg.NydusBench.DragonflyNamespace, "dragonfly-namespace", cfg.NydusBench.DragonflyNamespace, "Specify the namespace of the Dragonfly peer and seed peer workloads to cleanup")
+	cleanupFlags.StringVar(&cfg.NydusBench.PeerLabel, "peer-label", cfg.NydusBench.PeerLabel, "Specify the label selector of the Dragonfly peer DaemonSet and ConfigMap")
+	cleanupFlags.StringVar(&cfg.NydusBench.PeerConfigMap, "peer-configmap", cfg.NydusBench.PeerConfigMap, "Specify the dfdaemon ConfigMap name of the Dragonfly peers, default is found by --peer-label")
+	cleanupFlags.StringVar(&cfg.NydusBench.SeedPeerLabel, "seed-peer-label", cfg.NydusBench.SeedPeerLabel, "Specify the label selector of the Dragonfly seed peer StatefulSet and ConfigMap")
+	cleanupFlags.StringVar(&cfg.NydusBench.SeedPeerConfigMap, "seed-peer-configmap", cfg.NydusBench.SeedPeerConfigMap, "Specify the dfdaemon ConfigMap name of the Dragonfly seed peers, default is found by --seed-peer-label")
 
 	otelFlags := nydusBenchContainerdOTelCollectorCmd.Flags()
 	otelFlags.Uint32Var(&containerdOTelPort, "port", 4318, "Localhost port to listen for containerd OTLP/HTTP traces")

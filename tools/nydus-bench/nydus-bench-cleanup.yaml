@@ -51,6 +51,9 @@ spec:
             - '--clean-containerd-images=true'
             - '--clean-cache=true'
             - '--drop-page-cache=true'
+            # - '--clean-dragonfly-peer=true'
+            # - '--clean-dragonfly-seed-peer=true'
+            # - '--dragonfly-namespace=dragonfly-system'
             - '--timeout=15m'
           env:
             - name: KUBECONFIG

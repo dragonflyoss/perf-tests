@@ -119,11 +119,25 @@ func getPeers(ctx context.Context, namespace string, label string, container str
 // CleanupWorkloads disables storage.keep of the peer daemonset and the seed peer statefulset
 // and restarts them, so they start with an empty cache.
 func CleanupWorkloads(ctx context.Context, namespace string, peer Workload, seed Workload) error {
+	if err := CleanupPeerWorkload(ctx, namespace, peer); err != nil {
+		return err
+	}
+
+	return CleanupSeedWorkload(ctx, namespace, seed)
+}
+
+// CleanupPeerWorkload disables storage.keep of the peer daemonset and restarts it so it starts with an empty cache.
+func CleanupPeerWorkload(ctx context.Context, namespace string, peer Workload) error {
 	if err := cleanupWorkload(ctx, namespace, peerKind, peer); err != nil {
 		logrus.Errorf("failed to cleanup %s: %v", peerKind, err)
 		return err
 	}
 
+	return nil
+}
+
+// CleanupSeedWorkload disables storage.keep of the seed peer statefulset and restarts it so it starts with an empty cache.
+func CleanupSeedWorkload(ctx context.Context, namespace string, seed Workload) error {
 	if err := cleanupWorkload(ctx, namespace, seedKind, seed); err != nil {
 		logrus.Errorf("failed to cleanup %s: %v", seedKind, err)
 		return err

@@ -253,6 +253,27 @@ type NydusBenchConfig struct {
 
 	// DropPageCache drops Linux page, dentry and inode caches during cleanup.
 	DropPageCache bool `yaml:"drop_page_cache,omitempty" mapstructure:"drop_page_cache,omitempty"`
+
+	// CleanDragonflyPeer disables storage.keep and restarts the Dragonfly peer DaemonSet during cleanup.
+	CleanDragonflyPeer bool `yaml:"clean_dragonfly_peer,omitempty" mapstructure:"clean_dragonfly_peer,omitempty"`
+
+	// CleanDragonflySeedPeer disables storage.keep and restarts the Dragonfly seed peer StatefulSet during cleanup.
+	CleanDragonflySeedPeer bool `yaml:"clean_dragonfly_seed_peer,omitempty" mapstructure:"clean_dragonfly_seed_peer,omitempty"`
+
+	// DragonflyNamespace is the namespace of the Dragonfly peer and seed peer workloads to cleanup.
+	DragonflyNamespace string `yaml:"dragonfly_namespace,omitempty" mapstructure:"dragonfly_namespace,omitempty"`
+
+	// PeerLabel is the label selector of the Dragonfly peer DaemonSet and its ConfigMap when PeerConfigMap is empty.
+	PeerLabel string `yaml:"peer_label,omitempty" mapstructure:"peer_label,omitempty"`
+
+	// PeerConfigMap is the name of the dfdaemon ConfigMap of the Dragonfly peers, found by PeerLabel when empty.
+	PeerConfigMap string `yaml:"peer_configmap,omitempty" mapstructure:"peer_configmap,omitempty"`
+
+	// SeedPeerLabel is the label selector of the Dragonfly seed peer StatefulSet and its ConfigMap when SeedPeerConfigMap is empty.
+	SeedPeerLabel string `yaml:"seed_peer_label,omitempty" mapstructure:"seed_peer_label,omitempty"`
+
+	// SeedPeerConfigMap is the name of the dfdaemon ConfigMap of the Dragonfly seed peers, found by SeedPeerLabel when empty.
+	SeedPeerConfigMap string `yaml:"seed_peer_configmap,omitempty" mapstructure:"seed_peer_configmap,omitempty"`
 }
 
 // New bench configuration.
@@ -306,18 +327,23 @@ func New() *Config {
 			MetricsPort:   4002,
 		},
 		NydusBench: NydusBenchConfig{
-			Namespace:             "nydus-bench",
-			NodeSelector:          "d7y.io/nydus-snapshotter=true",
-			Replicas:              0,
-			PrefetchWait:          30 * time.Second,
-			MetricsPort:           4010,
-			CacheDir:              "/var/lib/nydus-snapshotter/cache",
-			ContainerdSocket:      "/run/containerd/containerd.sock",
-			ContainerdOTelPort:    4318,
-			AgentImage:            "dragonflyoss/nydus-bench:latest",
-			CleanContainerdImages: true,
-			CleanCache:            true,
-			DropPageCache:         true,
+			Namespace:              "nydus-bench",
+			NodeSelector:           "d7y.io/nydus-snapshotter=true",
+			Replicas:               0,
+			PrefetchWait:           30 * time.Second,
+			MetricsPort:            4010,
+			CacheDir:               "/var/lib/nydus-snapshotter/cache",
+			ContainerdSocket:       "/run/containerd/containerd.sock",
+			ContainerdOTelPort:     4318,
+			AgentImage:             "dragonflyoss/nydus-bench:latest",
+			CleanContainerdImages:  true,
+			CleanCache:             true,
+			DropPageCache:          true,
+			CleanDragonflyPeer:     false,
+			CleanDragonflySeedPeer: false,
+			DragonflyNamespace:     "dragonfly-system",
+			PeerLabel:              "component=client",
+			SeedPeerLabel:          "component=seed-client",
 		},
 	}
 }
