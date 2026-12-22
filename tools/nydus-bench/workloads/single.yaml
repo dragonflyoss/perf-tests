@@ -1,0 +1,19 @@
+defaults:
+  labels: {}
+  imagePullSecrets: []
+  readinessProbe:
+    httpGet:
+      path: /
+      port: 80
+    initialDelaySeconds: 0
+    periodSeconds: 1
+    timeoutSeconds: 2
+    failureThreshold: 30
+
+workloads:
+  - name: nginx
+    image: registry.example.com/bench/nginx:1.27-nydus-v3
+    replicas: 10
+    ports:
+      - name: http
+        containerPort: 80

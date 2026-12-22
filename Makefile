@@ -77,6 +77,18 @@ docker-push-image-bench:
 	docker buildx build --platform linux/amd64,linux/arm64 --push -t $(D7Y_REGISTRY)/image-bench:latest -f ./tools/image-bench/Dockerfile .
 .PHONY: docker-push-image-bench
 
+# Build nydus-bench image.
+docker-build-nydus-bench:
+	@echo "Begin to use docker build nydus-bench image."
+	docker buildx build --platform linux/amd64,linux/arm64 -t $(D7Y_REGISTRY)/nydus-bench:latest -f ./tools/nydus-bench/Dockerfile .
+.PHONY: docker-build-nydus-bench
+
+# Push nydus-bench image.
+docker-push-nydus-bench:
+	@echo "Begin to push nydus-bench docker image."
+	docker buildx build --platform linux/amd64,linux/arm64 --push -t $(D7Y_REGISTRY)/nydus-bench:latest -f ./tools/nydus-bench/Dockerfile .
+.PHONY: docker-push-nydus-bench
+
 # Build all image-bench images pulled by the image benchmark, see build/images/image-bench.
 docker-build-image-bench-images: docker-build-image-bench-v1-1gb-4 docker-build-image-bench-v1-2gb-8 docker-build-image-bench-v1-4gb-8 docker-build-image-bench-v1-10gb-10 docker-build-image-bench-v1-20gb-4
 	@echo "Build image-bench images done."
@@ -188,6 +200,8 @@ help:
 	@echo "make docker-push-dfget-bench                push dfget-bench image"
 	@echo "make docker-build-image-bench               build image-bench image"
 	@echo "make docker-push-image-bench                push image-bench image"
+	@echo "make docker-build-nydus-bench               build nydus-bench image"
+	@echo "make docker-push-nydus-bench                push nydus-bench image"
 	@echo "make docker-build-image-bench-images        build all image-bench images pulled by the image benchmark"
 	@echo "make docker-build-image-bench-v1-1gb-4      build image-bench:v1-1gb-4 (1 GiB, 256 MiB x 4 layers)"
 	@echo "make docker-build-image-bench-v1-2gb-8      build image-bench:v1-2gb-8 (2 GiB, 256 MiB x 8 layers)"

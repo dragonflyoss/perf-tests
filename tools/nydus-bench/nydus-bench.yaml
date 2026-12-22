@@ -1,0 +1,87 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nydus-bench
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  parallelism: 1
+  completions: 1
+  template:
+    metadata:
+      labels:
+        app: dragonfly
+        component: nydus-bench
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nydus-bench
+          image: dragonflyoss/nydus-bench:latest
+          imagePullPolicy: 'Always'
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ['ALL']
+          resources:
+            requests:
+              cpu: '1'
+              memory: 1Gi
+            limits:
+              cpu: '2'
+              memory: 2Gi
+          # The image entrypoint is "dfbench nydus-bench". The report is printed
+          # to stdout, read it with kubectl logs job/nydus-bench. The Job fails
+          # when more than 1% of the pods failed to become ready.
+          args:
+            - '--namespace=nydus-bench'
+            # Kubernetes node label selector (kubectl -l syntax); runs on all matching Ready nodes.
+            # Use kubernetes.io/hostname=<node> to target a single node.
+            - '--node-selector=d7y.io/nydus-snapshotter=true'
+            # - '--node-selector=kubernetes.io/hostname=worker-1'
+            # Path to the workload YAML mounted from the nydus-bench-workload ConfigMap.
+            - '--workload-path=/etc/nydus-bench/workload.yaml'
+            # Optional replica override for every entry in workload.yaml (0 uses YAML replicas).
+            # - '--replicas=20'
+            # Optional extra Pod labels (repeatable), e.g. --pod-label=env=bench.
+            # - '--pod-label=suite=nydus-v3'
+            # Optional imagePullSecrets for private registries (repeatable).
+            # - '--image-pull-secret=regcred'
+            # Max wait after all pods are ready for background prefetch to settle (0s skips).
+            - '--prefetch-wait=30s'
+            # Host nydus-snapshotter /metrics port and cache directory.
+            - '--metrics-port=4010'
+            - '--cache-dir=/var/lib/nydus-snapshotter/cache'
+            # Host containerd CRI socket and localhost OTLP/HTTP port for trace breakdown (0 disables).
+            - '--containerd-socket=/run/containerd/containerd.sock'
+            - '--containerd-otel-port=4318'
+            - '--agent-image=dragonflyoss/nydus-bench:latest'
+            - '--timeout=30m'
+          env:
+            - name: KUBECONFIG
+              value: /etc/kubeconfig/config
+          volumeMounts:
+            - name: kubeconfig
+              mountPath: /etc/kubeconfig
+              readOnly: true
+            - name: workload
+              mountPath: /etc/nydus-bench
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # kubectl create secret generic nydus-bench-kubeconfig --from-file=config=$HOME/.kube/config
+        - name: kubeconfig
+          secret:
+            secretName: nydus-bench-kubeconfig
+        # kubectl create configmap nydus-bench-workload --from-file=workload.yaml=workloads/single.yaml
+        - name: workload
+          configMap:
+            name: nydus-bench-workload
+        - name: tmp
+          emptyDir: {}
