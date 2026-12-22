@@ -39,6 +39,11 @@ type Node struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
 
+	// Spec holds node scheduling state.
+	Spec struct {
+		Unschedulable bool `json:"unschedulable"`
+	} `json:"spec"`
+
 	// Status holds the node readiness conditions.
 	Status struct {
 		Conditions []NodeCondition `json:"conditions"`
@@ -65,7 +70,12 @@ func (n *Node) IsReady() bool {
 	return false
 }
 
-// ListReadyNodes returns the sorted names of all Ready nodes matching selector.
+// IsSchedulable reports whether the node accepts new pods.
+func (n *Node) IsSchedulable() bool {
+	return !n.Spec.Unschedulable
+}
+
+// ListReadyNodes returns the sorted names of all Ready, schedulable nodes matching selector.
 func ListReadyNodes(ctx context.Context, selector string) ([]string, error) {
 	var args []string
 	if selector != "" {
@@ -82,12 +92,16 @@ func ListReadyNodes(ctx context.Context, selector string) ([]string, error) {
 	return selectReadyNodes(list.Items, selector)
 }
 
-// selectReadyNodes filters Ready nodes and sorts them by name.
+// selectReadyNodes filters Ready, schedulable nodes and sorts them by name.
 func selectReadyNodes(nodes []Node, selector string) ([]string, error) {
 	ready := make([]string, 0, len(nodes))
 	for i := range nodes {
 		if !nodes[i].IsReady() {
 			logrus.Warnf("node %s is not ready, skipping", nodes[i].Metadata.Name)
+			continue
+		}
+		if !nodes[i].IsSchedulable() {
+			logrus.Warnf("node %s is unschedulable, skipping", nodes[i].Metadata.Name)
 			continue
 		}
 
@@ -96,7 +110,7 @@ func selectReadyNodes(nodes []Node, selector string) ([]string, error) {
 	slices.Sort(ready)
 
 	if len(ready) == 0 {
-		return nil, fmt.Errorf("no ready node found for selector %q", selector)
+		return nil, fmt.Errorf("no ready schedulable node found for selector %q", selector)
 	}
 
 	return ready, nil

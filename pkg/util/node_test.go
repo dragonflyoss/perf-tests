@@ -55,6 +55,17 @@ func TestSelectReadyNodes(t *testing.T) {
 				Conditions []NodeCondition `json:"conditions"`
 			}{Conditions: []NodeCondition{{Type: ConditionReady, Status: ConditionTrue}}},
 		},
+		{
+			Metadata: struct {
+				Name string `json:"name"`
+			}{Name: "worker-5"},
+			Spec: struct {
+				Unschedulable bool `json:"unschedulable"`
+			}{Unschedulable: true},
+			Status: struct {
+				Conditions []NodeCondition `json:"conditions"`
+			}{Conditions: []NodeCondition{{Type: ConditionReady, Status: ConditionTrue}}},
+		},
 	}
 
 	tests := []struct {
@@ -63,9 +74,10 @@ func TestSelectReadyNodes(t *testing.T) {
 		want    []string
 		wantErr bool
 	}{
-		{name: "filters not-ready and sorts by name", nodes: nodes, want: []string{"worker-1", "worker-3", "worker-4"}},
+		{name: "filters not-ready and unschedulable and sorts by name", nodes: nodes, want: []string{"worker-1", "worker-3", "worker-4"}},
 		{name: "single ready node", nodes: nodes[2:3], want: []string{"worker-1"}},
 		{name: "no ready nodes errors", nodes: nodes[1:2], wantErr: true},
+		{name: "only unschedulable nodes errors", nodes: nodes[4:5], wantErr: true},
 	}
 
 	for _, tc := range tests {

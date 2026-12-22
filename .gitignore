@@ -52,3 +52,6 @@ Temporary Items
 
 # Claude Code
 .claude
+
+# Generated SWE-rebench workloads
+tools/nydus-bench/workloads/swebench/

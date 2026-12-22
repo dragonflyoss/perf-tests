@@ -114,6 +114,9 @@ type Probe struct {
 	// HTTPGet specifies the HTTP request to perform.
 	HTTPGet *HTTPGetAction `yaml:"httpGet,omitempty"`
 
+	// Exec specifies the command action to take.
+	Exec *ExecAction `yaml:"exec,omitempty"`
+
 	// InitialDelaySeconds is the number of seconds after the container has started before probing.
 	InitialDelaySeconds int32 `yaml:"initialDelaySeconds,omitempty"`
 
@@ -127,6 +130,60 @@ type Probe struct {
 	FailureThreshold int32 `yaml:"failureThreshold,omitempty"`
 }
 
+// clone returns a deep copy of p.
+func (p *Probe) clone() *Probe {
+	cp := *p
+	if p.HTTPGet != nil {
+		httpCopy := *p.HTTPGet
+		cp.HTTPGet = &httpCopy
+	}
+	if p.Exec != nil {
+		cp.Exec = &ExecAction{Command: slices.Clone(p.Exec.Command)}
+	}
+
+	return &cp
+}
+
+// toManifest builds the Kubernetes probe manifest for p, returning nil when no action is configured.
+func (p *Probe) toManifest(hostNetwork bool, hostPort int32) map[string]any {
+	if p == nil {
+		return nil
+	}
+
+	probe := map[string]any{
+		"initialDelaySeconds": p.InitialDelaySeconds,
+	}
+	switch {
+	case p.HTTPGet != nil:
+		probePort := p.HTTPGet.Port
+		if hostNetwork && hostPort > 0 {
+			probePort = hostPort
+		}
+		probe["httpGet"] = map[string]any{
+			"path": p.HTTPGet.Path,
+			"port": probePort,
+		}
+	case p.Exec != nil && len(p.Exec.Command) > 0:
+		probe["exec"] = map[string]any{
+			"command": p.Exec.Command,
+		}
+	default:
+		return nil
+	}
+
+	if p.PeriodSeconds > 0 {
+		probe["periodSeconds"] = p.PeriodSeconds
+	}
+	if p.TimeoutSeconds > 0 {
+		probe["timeoutSeconds"] = p.TimeoutSeconds
+	}
+	if p.FailureThreshold > 0 {
+		probe["failureThreshold"] = p.FailureThreshold
+	}
+
+	return probe
+}
+
 // HTTPGetAction describes an action based on HTTP Get requests, matching core/v1.HTTPGetAction.
 type HTTPGetAction struct {
 	// Path is the path to access on the HTTP server.
@@ -134,6 +191,12 @@ type HTTPGetAction struct {
 
 	// Port is the container port number to access.
 	Port int32 `yaml:"port"`
+}
+
+// ExecAction describes a "run in container" action, matching core/v1.ExecAction.
+type ExecAction struct {
+	// Command is the command line to execute inside the container.
+	Command []string `yaml:"command"`
 }
 
 // Workloads is the expanded list of workloads ready to be scheduled onto target nodes.
@@ -236,12 +299,7 @@ func (w *Workload) applyDefaults(defaults WorkloadDefaults, extraLabels map[stri
 	out.HostNetwork = out.HostNetwork || defaults.HostNetwork
 
 	if out.ReadinessProbe == nil && defaults.ReadinessProbe != nil {
-		probeCopy := *defaults.ReadinessProbe
-		if defaults.ReadinessProbe.HTTPGet != nil {
-			httpCopy := *defaults.ReadinessProbe.HTTPGet
-			probeCopy.HTTPGet = &httpCopy
-		}
-		out.ReadinessProbe = &probeCopy
+		out.ReadinessProbe = defaults.ReadinessProbe.clone()
 	}
 
 	if len(out.Ports) == 0 && out.ReadinessProbe != nil && out.ReadinessProbe.HTTPGet != nil && out.ReadinessProbe.HTTPGet.Port > 0 {
@@ -299,32 +357,7 @@ func (w *Workload) buildPod(namespace, name, runID, nodeName string, hostPort in
 		container["ports"] = ports
 	}
 
-	if w.ReadinessProbe != nil && w.ReadinessProbe.HTTPGet != nil {
-		probePort := w.ReadinessProbe.HTTPGet.Port
-		if w.HostNetwork && hostPort > 0 {
-			probePort = hostPort
-		}
-
-		probe := map[string]any{
-			"httpGet": map[string]any{
-				"path": w.ReadinessProbe.HTTPGet.Path,
-				"port": probePort,
-			},
-			"initialDelaySeconds": w.ReadinessProbe.InitialDelaySeconds,
-		}
-
-		if w.ReadinessProbe.PeriodSeconds > 0 {
-			probe["periodSeconds"] = w.ReadinessProbe.PeriodSeconds
-		}
-
-		if w.ReadinessProbe.TimeoutSeconds > 0 {
-			probe["timeoutSeconds"] = w.ReadinessProbe.TimeoutSeconds
-		}
-
-		if w.ReadinessProbe.FailureThreshold > 0 {
-			probe["failureThreshold"] = w.ReadinessProbe.FailureThreshold
-		}
-
+	if probe := w.ReadinessProbe.toManifest(w.HostNetwork, hostPort); probe != nil {
 		container["readinessProbe"] = probe
 	}
 

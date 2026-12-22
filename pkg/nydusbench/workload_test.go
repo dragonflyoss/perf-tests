@@ -345,6 +345,38 @@ func TestWorkload_BuildPod(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "renders exec readiness probe",
+			workload: Workload{
+				Image:       "registry.example.com/swebench/task:nydus-v3",
+				HostNetwork: true,
+				Command:     []string{"/bin/bash", "-c"},
+				Args:        []string{"touch /tmp/.bench-ready; exec sleep infinity"},
+				ReadinessProbe: &Probe{
+					Exec:             &ExecAction{Command: []string{"test", "-f", "/tmp/.bench-ready"}},
+					PeriodSeconds:    1,
+					TimeoutSeconds:   2,
+					FailureThreshold: 120,
+				},
+			},
+			hostPort: 20000,
+			check: func(t *testing.T, data []byte) {
+				var p struct {
+					Spec struct {
+						Containers []struct {
+							ReadinessProbe *Probe `json:"readinessProbe"`
+						} `json:"containers"`
+					} `json:"spec"`
+				}
+				if err := json.Unmarshal(data, &p); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				probe := p.Spec.Containers[0].ReadinessProbe
+				if probe == nil || probe.Exec == nil || !slices.Equal(probe.Exec.Command, []string{"test", "-f", "/tmp/.bench-ready"}) || probe.FailureThreshold != 120 {
+					t.Errorf("readinessProbe = %+v", probe)
+				}
+			},
+		},
 	}
 
 	for _, tc := range tests {
