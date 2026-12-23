@@ -88,6 +88,7 @@ func (f *fileBench) Run(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
+	elapsed := time.Since(start)
 
 	after := util.CollectTraffic(ctx, f.config.Namespace, f.config.MetricsPort, members)
 	traffic, sampled := util.TrafficBetween(before, after)
@@ -95,7 +96,7 @@ func (f *fileBench) Run(ctx context.Context) error {
 		logrus.Warnf("read the metrics of %d of %d peers, the traffic leaves out the rest", sampled, len(members))
 	}
 
-	result := &Result{File: file, URL: downloadURL.String(), Downloads: downloads, Traffic: traffic, Sampled: sampled, Members: len(members), Elapsed: time.Since(start)}
+	result := &Result{File: file, URL: downloadURL.String(), Downloads: downloads, Traffic: traffic, Sampled: sampled, Members: len(members), Elapsed: elapsed}
 	f.stats.SetResult(result)
 
 	fmt.Printf("Downloaded %s: %d/%d succeeded in %s\n", file, downloads.Succeeded(), len(downloads), result.Elapsed.Round(time.Millisecond))

@@ -17,6 +17,9 @@
 package dfgetbench
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,11 @@ func TestStats(t *testing.T) {
 
 	if err := stats.PrettyPrint(); err == nil {
 		t.Fatal("PrettyPrint() expected error without result")
+	}
+
+	path := filepath.Join(t.TempDir(), "report.json")
+	if err := stats.WriteJSON(path); err == nil {
+		t.Fatal("WriteJSON() expected error without result")
 	}
 
 	stats.SetResult(&Result{
@@ -49,5 +57,20 @@ func TestStats(t *testing.T) {
 
 	if err := stats.PrettyPrint(); err != nil {
 		t.Fatalf("PrettyPrint() error = %v", err)
+	}
+
+	if err := stats.WriteJSON(path); err != nil {
+		t.Fatalf("WriteJSON() error = %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{`"bench": "dfget-bench"`, `"file": "1g"`, `"pod": "client-1"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("WriteJSON() wrote %s, want it to contain %s", data, want)
+		}
 	}
 }

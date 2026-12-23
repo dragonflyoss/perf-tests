@@ -104,6 +104,7 @@ over WebSockets anyway.
 | `--file-server`         | none                    | File server base URL, defaults to the one in `--namespace`.     |
 | `--output-dir`          | `/tmp`                  | Directory in the peer pod to download to, see below.            |
 | `--metrics-port`        | `4002`                  | Metrics port of the dfdaemon to read the traffic.               |
+| `--report-json`         | none                    | File to also write the report to as JSON, see below.            |
 | `--peer-configmap`      | none                    | cleanup: dfdaemon configmap of the peers, else found by label.  |
 | `--seed-peer-configmap` | none                    | cleanup: dfdaemon configmap of the seed peers, else by label.   |
 | `--timeout`             | `30m`                   | Timeout of the whole run, raise it for large files.             |
@@ -140,16 +141,46 @@ dfget-bench
 
 | Row              | Meaning                                                                                   |
 |------------------|-------------------------------------------------------------------------------------------|
-| `Run`            | File, number of `dfget`, pod, mode and wall-clock time of the run.                        |
+| `Run`            | File, number of `dfget`, pod, mode and wall-clock time of the downloads.                  |
 | `Target`         | URL of the first `dfget`, the others differ by `uuid` in `random` and by `r` in `fixed`.  |
 | `Downloads`      | `dfget` started and how many exited successfully.                                         |
 | `Failed`         | `dfget` that exited with an error, their cost is left out of the latency row.             |
 | `download`       | Time of each `dfget`, measured in the pod, `kubectl exec` overhead excluded.              |
 | `Traffic`        | Bytes the dfdaemon downloaded during the run, read from its metrics.                      |
 | `Back to source` | Share of the traffic fetched from the file server, the rest came from the P2P network.    |
-| `Throughput`     | Traffic over the wall-clock time of the run.                                              |
+| `Throughput`     | Traffic over the wall-clock time of the downloads.                                        |
 | `Metrics`        | Whether the dfdaemon metrics were read before and after the run, else the traffic is 0.   |
 | `Result`         | `FAILED` and a non-zero exit code when more than 1% of the `dfget` failed.                |
+
+## JSON report
+
+`--report-json <file>` also writes the report to the file as JSON in raw units, for CI to read without parsing
+the text: the elapsed time in seconds, the latency in milliseconds, the traffic in bytes and every download with
+its cost and error. `latency_ms` is `null` when no download succeeded, and the traffic leaves out the peers that
+are not `sampled` of the `members`, compare the two before trusting it. The file is written even when the run
+fails on the failed download rate.
+
+```json
+{
+  "bench": "dfget-bench",
+  "file": "1g",
+  "url": "http://file-server.dragonfly-system.svc/1g?tag=dfget&uuid=8d2b...",
+  "pod": "client-0",
+  "mode": "random",
+  "elapsed_seconds": 41.3,
+  "total": 50,
+  "succeeded": 50,
+  "failed": 0,
+  "latency_ms": {
+    "min": 12041.1, "avg": 31207.55, "med": 32011.42, "p90": 39320.01, "p95": 40012.74, "p99": 41100.3, "max": 41100.3
+  },
+  "traffic_bytes": {"total": 53687091200, "back_to_source": 53687091200, "remote_peer": 0, "local_peer": 0},
+  "sampled": 1,
+  "members": 1,
+  "passed": true,
+  "downloads": [{"peer": "client-0", "cost_ms": 12041.1}, ...]
+}
+```
 
 ## Build the image
 

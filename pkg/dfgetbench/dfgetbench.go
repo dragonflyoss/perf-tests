@@ -105,6 +105,7 @@ func (d *dfgetBench) Run(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
+	elapsed := time.Since(start)
 
 	after := util.CollectTraffic(ctx, d.config.Namespace, d.config.MetricsPort, peers)
 	traffic, sampled := util.TrafficBetween(before, after)
@@ -112,7 +113,7 @@ func (d *dfgetBench) Run(ctx context.Context) error {
 		logrus.Warnf("failed to read the metrics of %s, the traffic is left out", peer.Pod)
 	}
 
-	result := &Result{File: file, URL: downloadURLs[0].String(), Pod: peer.Pod, Mode: d.config.Mode, Downloads: downloads, Traffic: traffic, Sampled: sampled, Elapsed: time.Since(start)}
+	result := &Result{File: file, URL: downloadURLs[0].String(), Pod: peer.Pod, Mode: d.config.Mode, Downloads: downloads, Traffic: traffic, Sampled: sampled, Elapsed: elapsed}
 	d.stats.SetResult(result)
 
 	fmt.Printf("Downloaded %s: %d/%d succeeded in %s\n", file, downloads.Succeeded(), len(downloads), result.Elapsed.Round(time.Millisecond))
