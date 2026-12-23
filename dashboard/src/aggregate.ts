@@ -194,7 +194,10 @@ export interface CellAgg {
   runs: number;
 }
 
-/** Average metric across runs in a version group for one caseKey. */
+/**
+ * Average metric across runs in a version group for one caseKey. Only PASS cases
+ * feed the metric and back-to-source averages; failedPct covers every case.
+ */
 export function aggregateCell(runs: readonly RunRow[], caseKey: string, metric: Metric, stat: Stat): CellAgg {
   const vals: number[] = [];
   const bts: number[] = [];
@@ -202,10 +205,11 @@ export function aggregateCell(runs: readonly RunRow[], caseKey: string, metric: 
   for (const r of runs) {
     const c = (r.cases ?? []).find((x) => x.case_key === caseKey);
     if (!c) continue;
+    if (c.failed_pct != null && Number.isFinite(c.failed_pct)) fails.push(c.failed_pct);
+    if (c.status !== "PASS") continue;
     const v = caseMetricValue(c, metric, stat);
     if (v != null && Number.isFinite(v)) vals.push(v);
     if (c.back_to_source_pct != null && Number.isFinite(c.back_to_source_pct)) bts.push(c.back_to_source_pct);
-    if (c.failed_pct != null && Number.isFinite(c.failed_pct)) fails.push(c.failed_pct);
   }
   const mean = (arr: number[]) => (arr.length ? arr.reduce((s, x) => s + x, 0) / arr.length : null);
   return {

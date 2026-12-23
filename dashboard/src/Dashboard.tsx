@@ -146,6 +146,7 @@ function PrefControls() {
 }
 
 const ALL = "";
+const DEFAULT_REF = "main";
 
 export default function Dashboard() {
   const res = useResults();
@@ -153,7 +154,8 @@ export default function Dashboard() {
   const [suite, setSuite] = useState<string>("");
   const [metric, setMetric] = useState<Metric>("ms");
   const [stat, setStat] = useState<Stat>("avg");
-  const [refFilter, setRefFilter] = useState<string>(ALL);
+  // null until the user picks a branch, so the default can follow the loaded refs.
+  const [refChoice, setRefFilter] = useState<string | null>(null);
   const [runnerFilter, setRunnerFilter] = useState<string>(ALL);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [openReportId, setOpenReportId] = useState<string | null>(null);
@@ -162,6 +164,8 @@ export default function Dashboard() {
   const suites = useMemo(() => suitesOf(runs), [runs]);
   const refs = useMemo(() => refsOf(runs), [runs]);
   const runners = useMemo(() => runnersOf(runs), [runs]);
+  // Default to main so trends never mix branches unless asked to.
+  const refFilter = refChoice ?? (refs.includes(DEFAULT_REF) ? DEFAULT_REF : ALL);
 
   const activeSuite = suite && suites.includes(suite) ? suite : (suites[0] ?? "");
   const series = useMemo(() => (activeSuite ? seriesOf(runs, activeSuite) : []), [runs, activeSuite]);

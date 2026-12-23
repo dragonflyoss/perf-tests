@@ -47,4 +47,30 @@ describe("aggregate", () => {
     const gbpsCell = aggregateCell(groups[0].runs, "file-bench:1g", "gbps", "avg");
     assert.equal(gbpsCell.value, 2.26);
   });
+
+  it("excludes failed cases from metric averages", () => {
+    const failed = {
+      ...sampleRuns[1],
+      id: "sample-20261217-fail",
+      started_at: "2026-12-17T07:00:00Z",
+      status: "FAIL",
+      cases: sampleRuns[1].cases.map((c) =>
+        c.case_key === "file-bench:1g"
+          ? { ...c, status: "FAIL", latency_avg_ms: 1, throughput_gbps: 100, back_to_source_pct: 100, failed_pct: 100 }
+          : c,
+      ),
+    };
+    const pass = sampleRuns[1].cases.find((c) => c.case_key === "file-bench:1g");
+
+    const avgCell = aggregateCell([sampleRuns[1], failed], "file-bench:1g", "ms", "avg");
+    assert.equal(avgCell.runs, 1);
+    assert.equal(avgCell.value, 4725.6);
+    assert.equal(avgCell.btsPct, 33.33);
+    assert.equal(avgCell.failedPct, (pass.failed_pct + 100) / 2);
+
+    const onlyFailed = aggregateCell([failed], "file-bench:1g", "gbps", "avg");
+    assert.equal(onlyFailed.runs, 0);
+    assert.equal(onlyFailed.value, null);
+    assert.equal(onlyFailed.btsPct, null);
+  });
 });

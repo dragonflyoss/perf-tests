@@ -13,8 +13,9 @@ At build time the dashboard reads two public Vite variables:
 | `VITE_SUPABASE_ANON_KEY` | Public anon / publishable key (read-only via RLS) |
 
 Never place a `service_role` or `sb_secret_` key in this repository or workflow; `vite.config.ts`
-rejects non-anon keys at build time. When either variable is unset, the dashboard falls back to
-local sample data at `public/data/runs.json`.
+rejects non-anon keys at build time. When either variable is unset, local and pull request builds
+fall back to local sample data at `public/data/runs.json`, while the Pages workflow fails instead of
+deploying sample data.
 
 ## Supabase setup
 
