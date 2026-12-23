@@ -35,6 +35,9 @@ type Stats interface {
 
 	// PrettyPrint prints the report of the benchmark.
 	PrettyPrint() error
+
+	// WriteJSON writes the report of the benchmark as JSON to the file.
+	WriteJSON(path string) error
 }
 
 // stats implements the Stats interface.
@@ -63,7 +66,7 @@ type Result struct {
 	// Members is the number of peers and seed peers.
 	Members int
 
-	// Elapsed is the wall-clock time of the benchmark.
+	// Elapsed is the wall-clock time of the downloads, the metrics collection left out.
 	Elapsed time.Duration
 }
 
@@ -112,4 +115,16 @@ func (s *stats) PrettyPrint() error {
 	report.Blank()
 
 	return report.Print()
+}
+
+// WriteJSON writes the report of the benchmark as JSON to the file.
+func (s *stats) WriteJSON(path string) error {
+	result := s.result
+	if result == nil {
+		return errors.New("no result")
+	}
+
+	report := util.NewJSONReport("file-bench", result.Downloads, result.Traffic, result.Sampled, result.Members, result.Elapsed)
+	report.File, report.URL = result.File, result.URL
+	return report.Write(path)
 }

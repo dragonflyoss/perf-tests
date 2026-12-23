@@ -117,6 +117,9 @@ type FileBenchConfig struct {
 
 	// MetricsPort is the metrics port of the dfdaemon to collect the traffic from.
 	MetricsPort uint32 `yaml:"metrics_port,omitempty" mapstructure:"metrics_port,omitempty"`
+
+	// ReportJSON is the file to write the report to as JSON, in addition to the text report on stdout.
+	ReportJSON string `yaml:"report_json,omitempty" mapstructure:"report_json,omitempty"`
 }
 
 // ImageBenchConfig is the configuration for benchmarking concurrent image pulls.
@@ -199,6 +202,9 @@ type DfgetBenchConfig struct {
 
 	// MetricsPort is the metrics port of the dfdaemon to collect the traffic from.
 	MetricsPort uint32 `yaml:"metrics_port,omitempty" mapstructure:"metrics_port,omitempty"`
+
+	// ReportJSON is the file to write the report to as JSON, in addition to the text report on stdout.
+	ReportJSON string `yaml:"report_json,omitempty" mapstructure:"report_json,omitempty"`
 }
 
 // New bench configuration.

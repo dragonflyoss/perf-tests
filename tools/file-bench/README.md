@@ -83,6 +83,7 @@ over WebSockets anyway.
 | `--output-dir`          | `/tmp`                  | Directory in the peer pods to download to, see below.          |
 | `--peers`               | `0`                     | Number of peers to download on, sorted by name, `0` is all.    |
 | `--metrics-port`        | `4002`                  | Metrics port of the dfdaemon to read the traffic.              |
+| `--report-json`         | none                    | File to also write the report to as JSON, see below.           |
 | `--peer-configmap`      | none                    | cleanup: dfdaemon configmap of the peers, else found by label. |
 | `--seed-peer-configmap` | none                    | cleanup: dfdaemon configmap of the seed peers, else by label.  |
 | `--timeout`             | `30m`                   | Timeout of the whole run, raise it for large files.            |
@@ -117,7 +118,7 @@ file-bench
 
 | Row              | Meaning                                                                                    |
 |------------------|--------------------------------------------------------------------------------------------|
-| `Run`            | File, number of peers and wall-clock time of the run.                                      |
+| `Run`            | File, number of peers and wall-clock time of the downloads.                                |
 | `Target`         | Download URL, the `uuid` makes every run a fresh Dragonfly task shared by all peers.       |
 | `Downloads`      | `dfget` runs started and how many exited successfully.                                     |
 | `Failed`         | `dfget` runs that exited with an error, their cost is left out of the latency row.         |
@@ -126,6 +127,34 @@ file-bench
 | `Back to source` | Share of the traffic fetched from the file server, the rest came from the P2P network.     |
 | `Metrics`        | Peers whose metrics were read before and after the run, the traffic leaves out the others. |
 | `Result`         | `FAILED` and a non-zero exit code when more than 1% of the downloads failed.               |
+
+## JSON report
+
+`--report-json <file>` also writes the report to the file as JSON in raw units, for CI to read without parsing
+the text: the elapsed time in seconds, the latency in milliseconds, the traffic in bytes and every download with
+its cost and error. `latency_ms` is `null` when no download succeeded, and the traffic leaves out the peers that
+are not `sampled` of the `members`, compare the two before trusting it. The file is written even when the run
+fails on the failed download rate.
+
+```json
+{
+  "bench": "file-bench",
+  "file": "1g",
+  "url": "http://file-server.dragonfly-system.svc/1g?tag=dfget&uuid=8d2b...",
+  "elapsed_seconds": 14.21,
+  "total": 10,
+  "succeeded": 10,
+  "failed": 0,
+  "latency_ms": {
+    "min": 5102.44, "avg": 5231.18, "med": 5188.9, "p90": 6011.72, "p95": 6320.15, "p99": 6480.31, "max": 6480.31
+  },
+  "traffic_bytes": {"total": 10737418240, "back_to_source": 1073741824, "remote_peer": 9663676416, "local_peer": 0},
+  "sampled": 13,
+  "members": 13,
+  "passed": true,
+  "downloads": [{"peer": "client-0", "cost_ms": 5188.9}, ...]
+}
+```
 
 ## Build the image
 

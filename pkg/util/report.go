@@ -128,14 +128,19 @@ func (r *Report) Print() error {
 // Latencies returns the TrendStats of the sorted costs formatted in milliseconds.
 func Latencies(sorted []time.Duration) []string {
 	latencies := make([]string, 0, len(TrendStats))
-	for _, cost := range []time.Duration{
-		Percentile(sorted, 0), Average(sorted), Percentile(sorted, 50),
-		Percentile(sorted, 90), Percentile(sorted, 95), Percentile(sorted, 99), Percentile(sorted, 100),
-	} {
+	for _, cost := range trends(sorted) {
 		latencies = append(latencies, FormatMilliseconds(cost))
 	}
 
 	return latencies
+}
+
+// trends returns the TrendStats of the sorted costs.
+func trends(sorted []time.Duration) []time.Duration {
+	return []time.Duration{
+		Percentile(sorted, 0), Average(sorted), Percentile(sorted, 50),
+		Percentile(sorted, 90), Percentile(sorted, 95), Percentile(sorted, 99), Percentile(sorted, 100),
+	}
 }
 
 // Percentile returns the nearest-rank percentile of the sorted costs, zero if empty.

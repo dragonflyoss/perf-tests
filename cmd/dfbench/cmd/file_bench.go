@@ -62,6 +62,7 @@ func init() {
 	flags.StringVar(&cfg.FileBench.FileServer, "file-server", cfg.FileBench.FileServer, "Specify the base URL of the file server for the file benchmark, default is http://file-server.<namespace>.svc")
 	flags.StringVar(&cfg.FileBench.OutputDir, "output-dir", cfg.FileBench.OutputDir, "Specify the directory in the peer pods to write the downloaded files to, dfget hard links the file when it is on the dfdaemon storage filesystem, default is /tmp")
 	flags.Uint32Var(&cfg.FileBench.MetricsPort, "metrics-port", cfg.FileBench.MetricsPort, "Specify the metrics port of the dfdaemon to collect the traffic from, default is 4002")
+	flags.StringVar(&cfg.FileBench.ReportJSON, "report-json", cfg.FileBench.ReportJSON, "Specify the file to write the report to as JSON in raw units, in addition to the text report on stdout, default is none")
 
 	cleanupFlags := fileBenchCleanupCmd.Flags()
 	cleanupFlags.StringVar(&cfg.FileBench.PeerConfigMap, "peer-configmap", cfg.FileBench.PeerConfigMap, "Specify the dfdaemon configmap name of the peers to cleanup, default is found by the peer label")
@@ -107,6 +108,13 @@ func runFileBench(ctx context.Context, cfg *config.Config) error {
 	if err := stats.PrettyPrint(); err != nil {
 		logrus.Errorf("failed to print file benchmark statistics: %v", err)
 		return err
+	}
+
+	if path := cfg.FileBench.ReportJSON; path != "" {
+		if err := stats.WriteJSON(path); err != nil {
+			logrus.Errorf("failed to write file benchmark JSON report: %v", err)
+			return err
+		}
 	}
 
 	// Fail the run, and the Job in Kubernetes, when too many downloads failed.
